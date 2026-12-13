@@ -1,0 +1,74 @@
+name: Prepare 0.1.0 draft pre-release
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type PREPARE v0.1.0 after approving the reviewed source and rights audit'
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: draft-v0.1.0
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main' && inputs.confirm == 'PREPARE v0.1.0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LIBGL_ALWAYS_SOFTWARE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang cmake ninja-build python3 libx11-dev xvfb xauth libegl1 libgl1 libgl1-mesa-dri ffmpeg
+      - name: Build and test
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel 2
+          ctest --test-dir build --output-on-failure -j2 --output-junit "$PWD/build/ctest.xml"
+          bash examples/run_synthetic.sh build
+      - name: Assemble source archive from reviewed commit only
+        run: |
+          python3 tools/check_public_tree.py --tracked
+          mkdir -p dist
+          git archive --format=tar.gz --prefix=PSP_NativeMaker/ --output=dist/PSP_NativeMaker-0.1.0-source.tar.gz HEAD
+          (cd dist && sha256sum PSP_NativeMaker-0.1.0-source.tar.gz > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pspnm-0.1.0-source
+          path: dist/*
+          if-no-files-found: error
+  draft:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: pspnm-0.1.0-source
+          path: dist
+      - name: Create draft only (never publish automatically)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          if gh release view v0.1.0 >/dev/null 2>&1; then
+            echo 'An existing release must be reviewed manually; refusing overwrite.' >&2
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v0.1.0" >/dev/null 2>&1; then
+            echo 'Tag v0.1.0 already exists; refusing automatic reuse.' >&2
+            exit 1
+          fi
+          gh release create v0.1.0 dist/PSP_NativeMaker-0.1.0-source.tar.gz dist/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title 'PSP_NativeMaker 0.1.0 — Developer Preview' \
+            --notes-file docs/RELEASE_NOTES.md --draft --prerelease

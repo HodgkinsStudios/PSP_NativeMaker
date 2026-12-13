@@ -1,0 +1,54 @@
+#include "psp_nativemaker/software_ge.hpp"
+#include <chrono>
+#include <bit>
+#include <iostream>
+#include <algorithm>
+#include <random>
+#include <stdexcept>
+#include <tuple>
+#include <vector>
+using namespace psp_nativemaker;using namespace psprecomp;
+namespace {
+constexpr unsigned V=0x08809000,F=0x04000000,Z=0x04080000,T=0x08810000;
+void check(bool ok,const char *msg){if(!ok)throw std::runtime_error(msg);}
+void set(GeRegisters&r,unsigned op,unsigned v){r.command[op]=(op<<24)|v;}
+GeRegisters regs(unsigned fmt,unsigned trial){GeRegisters r;r.vertex=V;set(r,0x12,0x80011e);set(r,0x9d,64);set(r,0xd2,fmt);set(r,0xd5,63|(63<<10));set(r,0x9e,Z&0x1fffff);set(r,0x9f,64);set(r,0x23,1);set(r,0xde,trial%8);set(r,0x1e,!(trial&256));set(r,0xa0,T&0xffffff);set(r,0xa8,0x80000|32);set(r,0xb8,0x0505);set(r,0xc3,(trial&128)?5:3);set(r,0xc5,0xff03);set(r,0xc6,trial&8?0x101:0);set(r,0xc9,0x100|((trial/16)%5));set(r,0x50,trial&1);set(r,0xc7,trial&16?0x101:0);set(r,0xca,0x867254);for(unsigned i=0;i<1024;++i)r.palette[i]=static_cast<std::uint8_t>(i*37+17);r.palette_loaded=1024;
+if(trial&16)set(r,0xe7,1);if(trial&32){set(r,0x22,1);set(r,0xdb,0xff8006);}if(trial&64){set(r,0x27,1);set(r,0xd8,3);set(r,0xd9,0x13);set(r,0xda,0x1f);}if(trial&512)set(r,0xe8,0x104020);if(trial&1024){set(r,0x21,1);set(r,0xdf,((trial/7)%6<<8)|((trial/11)%11<<4)|((trial/13)%11));set(r,0xe0,0x82e947);set(r,0xe1,0xc89010);}if(trial&2048&&fmt){set(r,0x24,1);set(r,0xdc,0xff3500|(trial%8));set(r,0xdd,((trial/7)%6<<16)|((trial/11)%6<<8)|((trial/13)%6));}if(trial&4096){set(r,0x20,1);set(r,0xe2,0x18f7);set(r,0xe3,0x5623);set(r,0xe4,0xfe89);set(r,0xe5,0x1248);}if(trial&8192){set(r,0x28,1);set(r,0xe6,(trial/19)%16);}return r;}
+void vertices(GuestMemory&m,unsigned trial){for(unsigned i=0;i<4;++i){auto a=V+i*16;m.store16(a,(i&1)?31:0);m.store16(a+2,(i&2)?31:0);m.store32(a+4,0xffa5b7c8u^(i*0x123456)^(trial*0x10203));m.store16(a+8,(i&1)?62:1);m.store16(a+10,(i&2)?61:2);m.store16(a+12,20000+i*1000+trial%17);}}
+using Event=std::tuple<bool,unsigned,std::size_t>;
+void observe(void*u,bool w,unsigned a,std::size_t n) noexcept{static_cast<std::vector<Event>*>(u)->emplace_back(w,a,n);}
+// Direct API contract: no staging on rejection (including an outstanding
+// compute target), and exceptions from a staging/commit callback propagate.
+void preflight_contract(){GlComputeRaster g;g.enable_hardware();std::array<std::uint32_t,80> p{1,2,16,16,1};p[6]=3;p[7]=0xff000000u;p[10]=1;
+    std::array<double,42> v{};for(unsigned i=0;i<3;++i){v[i*14]=i==1?14:2;v[i*14+1]=i==2?14:3;v[i*14+5]=1;v[i*14+6]=255;v[i*14+9]=255;}
+    std::array<std::uint32_t,1> tex{};std::vector<std::uint32_t> c(256,0xab121212),d(256,0x5555),ref=c,refdepth=d;unsigned calls=0;
+    auto stage=[&]{++calls;};auto bad=p;bad[27]=1;GlComputeRaster::HardwareDraw rejected{bad,v,tex};
+    check(!g.try_hardware_batch(std::span(&rejected,1),c,d,stage)&&calls==0&&c==ref&&d==refdepth,"invalid hardware must not stage");
+    g.run(p,v,ref,refdepth,tex);g.run(p,v,c,d,tex,{},GlComputeRaster::TargetMode::Begin);
+    check(!g.try_hardware_batch(std::span(&rejected,1),c,d,stage)&&calls==0,"rejected hardware must not touch resident journal");g.finish(c,d);check(c==ref&&d==refdepth,"compute resident survives rejected hardware");
+    GlComputeRaster::HardwareDraw accepted{p,v,tex};bool thrown=false;try{g.try_hardware_batch(std::span(&accepted,1),c,d,[&]{throw std::runtime_error("stage sentinel");});}catch(const std::runtime_error&e){thrown=std::string(e.what())=="stage sentinel";}check(thrown&&g.hardware_enabled(),"stage exception must propagate without disabling hardware");
+    check(g.try_hardware_batch(std::span(&accepted,1),c,d,stage)&&calls==1&&c==ref&&d==refdepth,"accepted hardware stages and matches");check(g.stats().hardware_preflight_rejections==2,"preflight rejection accounting");std::cout<<"hardware preflight rejection/commit exception cases=4\n";
+}
+}
+int main(){try{try{preflight_contract();}catch(const GlUnavailable&e){std::cerr<<e.what()<<'\n';return 77;}GuestMemory a,b;SoftwareGe gpu,ref;try{gpu.enable_gl_compute(0,true,true,true,true);}catch(const GlUnavailable&e){std::cerr<<e.what()<<'\n';return 77;}std::mt19937 rng(922);std::vector<std::uint8_t> initial(64*64*4),depth(64*64*2),texture(32*32*4);unsigned cases=0,fallback=0;
+for(unsigned fmt=0;fmt<4;++fmt)for(unsigned trial=0;trial<96;++trial){unsigned n=trial%8+(trial&8?256:0)+(trial&16?32:0)+(trial&32?64:0)+(trial&64?4096:0);for(auto&v:initial)v=rng();for(auto&v:depth)v=rng();for(auto&v:texture)v=rng();for(auto*m:{&a,&b}){vertices(*m,n);m->copy_in(F,initial);m->copy_in(Z,depth);m->copy_in(T,texture);for(unsigned i=0;i<4;++i){auto addr=V+i*16;m->store16(addr+8,(i&1)?(42+trial%20):1+trial%5);m->store16(addr+10,(i&2)?(43+trial%18):2+trial%7);}}auto ra=regs(fmt,n);if(trial%3==0)set(ra,0x23,0);if(trial%5==0)set(ra,0xe7,1);if(trial%7==0)set(ra,0xe8,0xff);if(trial%11==0){set(ra,0x21,1);set(ra,0xdf,0x32);}auto rb=ra;auto before=gpu.gl_stats().hardware_draws;gpu.draw(a,ra,4,4);ref.draw(b,rb,4,4);if(a.vram_bytes()!=b.vram_bytes()){std::cerr<<"hardware mismatch fmt="<<fmt<<" trial="<<trial<<" used="<<(gpu.gl_stats().hardware_draws>before)<<'\n';for(unsigned j=0;j<GuestMemory::kVramSize;++j)if(a.vram_bytes()[j]!=b.vram_bytes()[j]){std::cerr<<"first offset="<<j<<" gpu="<<unsigned(a.vram_bytes()[j])<<" ref="<<unsigned(b.vram_bytes()[j])<<'\n';break;}return 1;}check(ra.vertex==rb.vertex&&ra.index==rb.index,"stream parity");if(gpu.gl_stats().hardware_draws>before)++cases;else ++fallback;}
+check(cases>=300,"actual hardware dispatches");check(fallback>=32,"unsupported blend fallback");
+// Different primitive rectangles and depth functions on one canonical target.
+// CPU writes between events must be observed and the complete union committed.
+for(unsigned trial=0;trial<16;++trial){for(auto*m:{&a,&b}){m->copy_in(F,initial);m->copy_in(Z,depth);m->copy_in(T,texture);for(unsigned g=0;g<4;++g){unsigned addr=V+64*g;for(unsigned i=0;i<4;++i){auto q=addr+i*16;m->store16(q,(i&1)?31:0);m->store16(q+2,(i&2)?31:0);m->store32(q+4,0xff010203u^(g*0x3256+i*0x4341+trial));m->store16(q+8,(i&1)?32+g*7:2+g*7);m->store16(q+10,(i&2)?40+g:3+g);m->store16(q+12,30000-g*1000+i*7);}}}auto before=a.vram_bytes();auto st=gpu.gl_stats();gpu.begin_batch();for(unsigned g=0;g<4;++g){auto ra=regs(3,g);ra.vertex=V+64*g;set(ra,0xde,1+g);set(ra,0xe7,g&1);auto rb=ra;gpu.draw(a,ra,4,4);ref.draw(b,rb,4,4);}check(a.vram_bytes()==before,"union must stay event local");gpu.end_batch();check(a.vram_bytes()==b.vram_bytes(),"union VRAM parity");auto after=gpu.gl_stats();check(after.hardware_transactions==st.hardware_transactions+1&&after.hardware_merged_groups==st.hardware_merged_groups+4,"union transaction coverage");a.store32(0x04600004,0x87654321);b.store32(0x04600004,0x87654321);check(a.vram_bytes()==b.vram_bytes(),"mirror write after commit");}
+// Exact depth boundary/equality cases, including compare and write order.
+for(unsigned z:{0u,1u,32767u,32768u,65534u,65535u})for(unsigned f=0;f<8;++f){for(auto*m:{&a,&b}){m->copy_in(F,initial);for(unsigned j=0;j<4096;++j)m->store16(Z+j*2,j%3==0?z:j%3==1?std::min(z+1,65535u):z?z-1:0);vertices(*m,0);for(unsigned i=0;i<4;++i){auto q=V+i*16;m->store16(q+8,(i&1)?64:0);m->store16(q+10,(i&2)?64:0);m->store16(q+12,z);}}auto ra=regs(3,256);set(ra,0xde,f);auto rb=ra;auto before=gpu.gl_stats().hardware_draws;gpu.draw(a,ra,4,4);ref.draw(b,rb,4,4);check(gpu.gl_stats().hardware_draws==before+1&&a.vram_bytes()==b.vram_bytes(),"D16 exact boundary/equality parity");}
+// Fractional through-mode geometry, clipping, shared edges and odd rectangle sizes.
+for(unsigned trial=0;trial<32;++trial){for(auto*m:{&a,&b}){m->copy_in(F,initial);m->copy_in(Z,depth);m->copy_in(T,texture);for(unsigned i=0;i<4;++i){auto q=V+i*24;m->store32(q,std::bit_cast<unsigned>((i&1)?31.25f:0.5f));m->store32(q+4,std::bit_cast<unsigned>((i&2)?30.75f:0.25f));m->store32(q+8,0xff012345u^(i*0x7362+trial));m->store32(q+12,std::bit_cast<unsigned>((i&1)?float(49+trial%9)+0.375f:float(trial%5)-2.75f));m->store32(q+16,std::bit_cast<unsigned>((i&2)?float(58-trial%11)+0.125f:1.5f));m->store32(q+20,std::bit_cast<unsigned>(float(20000+i*100+trial)+0.25f));}}auto ra=regs(3,trial%8);set(ra,0x12,0x80019f);set(ra,0xd4,3|(5<<10));set(ra,0xd5,57|(55<<10));auto rb=ra;auto before=gpu.gl_stats().hardware_draws;gpu.draw(a,ra,4,4);ref.draw(b,rb,4,4);check(gpu.gl_stats().hardware_draws==before+1&&a.vram_bytes()==b.vram_bytes(),"fractional clipped triangle parity");}
+// Observer contract and raw writes between transactions: watched target spans
+// must route to software, and mutable pointers cannot be hidden by FBO reuse.
+for(auto*m:{&a,&b}){vertices(*m,0);m->watch_vram_range(F,initial.size());m->watch_vram_range(Z,depth.size());}std::vector<Event> ea,eb;ea.reserve(100000);eb.reserve(100000);a.set_vram_access_observer(observe,&ea);b.set_vram_access_observer(observe,&eb);auto ra=regs(3,1),rb=ra;auto st=gpu.gl_stats();gpu.draw(a,ra,4,4);ref.draw(b,rb,4,4);check(!ea.empty()&&ea==eb&&a.vram_bytes()==b.vram_bytes()&&gpu.gl_stats().hardware_draws==st.hardware_draws,"observed fallback parity");a.set_vram_access_observer(nullptr,nullptr);b.set_vram_access_observer(nullptr,nullptr);a.clear_vram_watch_ranges();b.clear_vram_watch_ranges();for(auto*m:{&a,&b}){auto*q=m->raw_pointer(F+16,1);check(q!=nullptr,"raw target pointer");*q^=0xff;}ra=regs(3,1);rb=ra;gpu.draw(a,ra,4,4);ref.draw(b,rb,4,4);check(a.vram_bytes()==b.vram_bytes(),"raw target mutation parity");
+// Overlapping different rectangles, CPU mirror and raw writes, depth reuse,
+// and attachment upload savings. Use a stable flat opaque draw so the second
+// transaction starts with exactly the previous committed output bytes.
+for(auto*m:{&a,&b}){m->copy_in(F,initial);m->copy_in(Z,depth);vertices(*m,0);}
+auto stable=regs(3,256);set(stable,0x1e,0);set(stable,0x23,0);set(stable,0xde,1);set(stable,0x50,0);
+for(unsigned i=0;i<12;++i){for(auto*m:{&a,&b}){vertices(*m,0);for(unsigned j=0;j<4;++j){auto q=V+j*16;m->store16(q+8,(j&1)?62-i:1+i);m->store16(q+10,(j&2)?61-i:2+i);}if(i%3==2){m->store32(0x04600000+4*(15*64+17),0x139bd81a);*m->raw_pointer(Z+2*(17*64+21),1)^=0xff;}}auto x=stable,y=x;auto old=gpu.gl_stats();gpu.draw(a,x,4,4);ref.draw(b,y,4,4);auto now=gpu.gl_stats();check(a.vram_bytes()==b.vram_bytes(),"clean attachment reuse parity");check(now.hardware_draws==old.hardware_draws+1,"clean attachment actual hardware draw");if(i)check(now.hardware_attachment_avoided_bytes>old.hardware_attachment_avoided_bytes,"overlap attachment upload not avoided");}
+std::cout<<"clean attachment overlap transactions=12 avoided="<<gpu.gl_stats().hardware_attachment_avoided_bytes<<'\n';
+std::cout<<"hardware D16 cases=48 fractional cases=32 observer_events="<<ea.size()<<'\n';
+std::cout<<"hardware union cases=16\n";std::cout<<"hardware exact="<<cases<<" fallback exact="<<fallback<<'\n';return 0;}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

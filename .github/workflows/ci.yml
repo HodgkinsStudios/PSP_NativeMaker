@@ -1,0 +1,54 @@
+name: Linux build and regression tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+        compiler: [gcc, clang]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      LIBGL_ALWAYS_SOFTWARE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang cmake ninja-build python3 libx11-dev xvfb xauth libegl1 libgl1 libgl1-mesa-dri ffmpeg
+      - name: Select compiler
+        run: |
+          if [[ '${{ matrix.compiler }}' == clang ]]; then
+            printf 'CC=clang\nCXX=clang++\n' >> "$GITHUB_ENV"
+          else
+            printf 'CC=gcc\nCXX=g++\n' >> "$GITHUB_ENV"
+          fi
+      - name: Public source guard
+        run: python3 tools/check_public_tree.py --tracked
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -j2 --output-junit "$PWD/build/ctest.xml"
+      - name: Synthetic example
+        run: bash examples/run_synthetic.sh build
+      - name: Test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tests-${{ matrix.os }}-${{ matrix.compiler }}
+          path: |
+            build/ctest.xml
+            build/Testing/Temporary/LastTest.log
+            build/Testing/Temporary/LastTestsFailed.log
+          if-no-files-found: warn

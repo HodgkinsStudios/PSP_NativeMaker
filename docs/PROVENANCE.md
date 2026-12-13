@@ -1,0 +1,9 @@
+# Provenance and licensing
+
+The reusable core descends from the MIT-licensed PSPRecomp framework. The original copyright notice and full license text are preserved unchanged in `LICENSE`. The PSP_NativeMaker runtime, services and fixtures extend that framework; development provenance records describe independently implemented behavior based on PSP interface facts, documented formats and reference observations. These records are not a substitute for an independent rights review.
+
+The private development history identifies PPSSPP as a reference for factual NIDs, API signatures, register fields and hardware semantics; it states that incompatible implementation code was not copied. This distribution excludes all reference source archives, third-party title profiles, commercial files, generated commercial code, private diagnostics, captures, media and personal storage. A static source inventory and preliminary similarity review are preparation evidence, not a legal conclusion. Before public publication, the owner must confirm rights and attribution for the inherited code, extensions, generated tables and any reference-derived material. Do not claim that a simple text or similarity scan establishes license compatibility.
+
+FFmpeg/FFplay are separately installed optional programs, not linked or redistributed here. X11, EGL/OpenGL and the host C/C++ runtime are supplied by the operating system. Their respective licenses apply to those components. No additional third-party binary payloads are bundled. Retain license text and attribution in source archives and any future developer-tool binary release. Document any future dependencies and their license terms before distribution.
+
+The project logo is owner-supplied branding, stored under `assets/logo/` and represented by an embedded 64 × 64 icon in the X11 adapter. Confirm the right to distribute the logo alongside the source before publication; it does not imply Sony endorsement.

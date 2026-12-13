@@ -1,0 +1,32 @@
+# Local builds and tooling
+/build*/
+/cmake-build*/
+CMakeUserPresets.json
+compile_commands.json
+__pycache__/
+*.py[cod]
+*.o
+*.a
+*.so
+*.dll
+*.exe
+*.log
+# Never commit private inputs or generated title output
+/generated*/
+/private*/
+/sessions*/
+/ms0*/
+/disc*/
+*.elf
+*.prx
+*.iso
+*.cso
+*.pbp
+*.bin
+*.ppm
+*.wav
+*.zip
+*.zip.part*
+
+# Local release packaging
+/dist/

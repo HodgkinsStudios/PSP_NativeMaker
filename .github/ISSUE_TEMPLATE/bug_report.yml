@@ -1,0 +1,39 @@
+name: Runtime or tooling bug
+description: Report a reproducible problem using shareable source or a synthetic fixture.
+title: '[Bug]: '
+body:
+  - type: markdown
+    attributes:
+      value: Do not attach proprietary executables, firmware, generated commercial code, saves, private logs, keys or exploit material. Report sensitive security issues privately.
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Operating system, CPU, GPU, compiler and driver
+      description: Include build options and whether the default software renderer was used.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction and expected behavior
+      description: Prefer an original asset-free fixture. Include exact commands.
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed behavior and sanitized diagnostic output
+    validations:
+      required: true
+  - type: checkboxes
+    attributes:
+      label: Confirmation
+      options:
+        - label: I removed private paths, personal data and content I cannot redistribute.
+          required: true
