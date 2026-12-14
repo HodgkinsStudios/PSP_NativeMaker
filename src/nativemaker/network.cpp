@@ -35,7 +35,8 @@ public:
  }
  // On a membership transition, purge packets to/from the old member even
  // if its new group has the same name, preventing stale packet delivery.
- void purge(const MacAddress& mac){for(auto&[key,w]:endpoints)if(auto e=w.lock()){
+ void purge(const MacAddress& mac){for(auto&entry:endpoints)if(auto e=entry.second.lock()){
+   const auto& key=entry.first;
    std::erase_if(e->queue,[&](const Packet&p){if(key.first!=mac&&p.source!=mac)return false;e->queued-=p.bytes.size();return true;});
  }}
  void clean(){std::erase_if(participants,[](const auto&x){return x.second.expired();});std::erase_if(endpoints,[](const auto&x){return x.second.expired();});}
