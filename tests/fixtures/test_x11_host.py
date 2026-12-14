@@ -10,13 +10,16 @@ with tempfile.TemporaryDirectory(prefix='nm-x11-') as tmp:
     ms0 = Path(tmp)/'ms0'
     ms0.mkdir()
     argv = [exe, fixture, '--arg', 'fixture', '--ms0', str(ms0), '--slices', '100', '--batch', '4']
-    result = subprocess.run([xvfb, '-a', *argv], capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0 and 'window_result=complete' in result.stdout and 'v0=15' in result.stdout, (result.stdout,result.stderr)
+    # xvfb-run or its environment may redirect startup diagnostics. Preserve
+    # both streams in execution order for the successful wrapped invocation.
+    result = subprocess.run([xvfb, '-a', *argv], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, timeout=30)
+    assert result.returncode == 0 and 'window_result=complete' in result.stdout and 'v0=15' in result.stdout, result.stdout
     env = dict(os.environ)
     env.pop('DISPLAY',None)
     no_display = subprocess.run(argv, env=env, capture_output=True,text=True,timeout=30)
     assert no_display.returncode == 2 and 'Cannot open X11 display' in no_display.stderr and '[startup] X11 window creation' in no_display.stderr, no_display
-    assert '[startup] runtime initialization' in result.stderr and '[startup] initial framebuffer' in result.stderr, result
+    assert '[startup] runtime initialization' in result.stdout and '[startup] initial framebuffer' in result.stdout, result
     missing_decoder = subprocess.run([*argv, '--media-modules'],capture_output=True,text=True,timeout=30)
     assert missing_decoder.returncode == 2 and '--media-modules requires --decoder' in missing_decoder.stderr, missing_decoder
     invalid = subprocess.run([*argv, '--batch', '0'],capture_output=True,text=True,timeout=30)

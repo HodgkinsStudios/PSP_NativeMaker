@@ -531,9 +531,13 @@ void Runtime::register_hle(std::string library, std::uint32_t nid, HleFunction f
 
 void Runtime::observe_registered_hle(HleObservation observer) {
     if (!observer) throw std::invalid_argument("Missing HLE observer");
-    for (auto &[library, functions] : hle_) {
-        for (auto &[nid, function] : functions) {
-            function = [original=std::move(function), library, nid, observer](Runtime &r, AllegrexContext &c) {
+    for (auto &library_entry : hle_) {
+        for (auto &function_entry : library_entry.second) {
+            auto &function = function_entry.second;
+            // Explicit value captures also work on Clang versions without
+            // structured-binding capture support (e.g. Ubuntu 22.04).
+            function = [original=std::move(function), library=library_entry.first,
+                        nid=function_entry.first, observer](Runtime &r, AllegrexContext &c) {
                 const auto pc=c.pc, a0=c.gpr[4], a1=c.gpr[5];
                 original(r,c);
                 observer(library,nid,pc,a0,a1,c.gpr[2],r.stopped());
