@@ -2,7 +2,7 @@
 
 ## Unreleased — generic runtime compatibility
 
-- Preserve HLE diagnostic observer value captures on older Clang compilers; make the X11 smoke test robust to virtual-display wrapper output redirection without dropping startup or error checks.
+- Preserve HLE diagnostic observer and software raster row-worker captures on older Clang compilers; make the X11 smoke test robust to virtual-display wrapper output redirection without dropping startup or error checks.
 
 - Sandbox-confined file remove, empty-directory removal, and same-directory no-overwrite rename on Linux. Reject special files, symlinks, traversal and read-only mounts. Cross-directory rename and exact PSP timings are not modeled.
 - ATRAC channel and nominal bitrate queries, plus transactional same-codec replacement of an allocated ATRAC context. Streaming loop/trailer semantics remain unsupported.

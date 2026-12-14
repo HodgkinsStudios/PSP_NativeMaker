@@ -558,7 +558,9 @@ void clip_edge_row(const Vertex&a,const Vertex&b,bool inclusive,double cy,int&lo
 // disjoint validated targets and no fragment side effects, depth rejection
 // may precede color interpolation. All other draws retain the general path.
 void triangle(Surface&s,Vertex a,Vertex b,Vertex c,bool smooth){auto flat=c.color,flat2=c.secondary;double area=edge(a,b,c.x,c.y);if(area==0)return;if(area<0){std::swap(a,b);area=-area;}
-    const auto [l,t,r,bot]=triangle_box(s,a,b,c);
+    const auto box=triangle_box(s,a,b,c);
+    // Ordinary locals are capturable by the row worker on older Clang.
+    const int l=box.l,t=box.t,r=box.r,bot=box.b;
     bool e0=top_left(b,c),e1=top_left(c,a),e2=top_left(a,b);
     const bool no_secondary=a.secondary==Color{}&&b.secondary==Color{}&&c.secondary==Color{};
     const bool simple=s.fast_raster&&s.direct_color&&(!(s.ztest||s.zwrite)||s.direct_depth)&&!s.texture&&!s.fog&&!s.stencil&&!s.blend&&!s.logic&&!s.color_test&&!s.alpha_test&&!s.dither_enabled&&no_secondary;
