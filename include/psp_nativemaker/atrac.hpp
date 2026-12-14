@@ -32,7 +32,8 @@ private:
     };
     psprecomp::Runtime &rt_;AtracDecoder decoder_;std::array<std::optional<Context>,6> contexts_{};
     Context *find(std::uint32_t);
-    std::uint32_t load(std::uint32_t,std::uint32_t);
+    std::uint32_t load(std::uint32_t,std::uint32_t,std::optional<std::uint32_t> replace={});
+    std::uint32_t metadata(std::uint32_t,std::uint32_t,bool);
     std::uint32_t release(std::uint32_t);
     std::uint32_t add_stream(std::uint32_t,std::uint32_t);
     std::array<std::uint32_t,3> stream_info(const Context&) const;

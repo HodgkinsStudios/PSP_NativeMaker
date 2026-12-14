@@ -13,6 +13,8 @@ ALLOWED_SUFFIXES = {'.h', '.hpp', '.c', '.cpp', '.py', '.java', '.csv', '.md', '
 # Build patterns in fragments so the guard does not match its own definitions.
 PRIVATE = re.compile(r'drive\.' + r'google\.com|/mnt/' + r'data/|/home/' + r'oai/|\b(?:ULUS|UCUS|ULES|UCES)\d{5}\b|\bTM' + r'HO\b|\bTwisted\s*Metal\b|\bNM\d{3}_(?:STATUS|CONTINUATION|FULL_SOURCE|RECOVERY)\b', re.I)
 
+TITLE_PRIVATE = re.compile(r'grip' + r'\s*shift|GS_' + r'CP\d{3}|Extracted_' + r'ISO', re.I)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tracked', action='store_true', help='Inspect Git tracked files only (release CI)')
@@ -37,7 +39,7 @@ def main():
         except (UnicodeError,OSError): issues.append(f'{rel}: not readable UTF-8 source'); continue
         if '\0' in data: issues.append(f'{rel}: binary data')
         for n,line in enumerate(data.splitlines(),1):
-            if PRIVATE.search(line): issues.append(f'{rel}:{n}: private marker')
+            if PRIVATE.search(line) or TITLE_PRIVATE.search(line): issues.append(f'{rel}:{n}: private marker')
     if issues:
         print('\n'.join(issues)); return 1
     print(f'Public source guard passed: {len(paths)} curated files (not a rights/security certification).')

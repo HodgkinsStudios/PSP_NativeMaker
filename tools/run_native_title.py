@@ -45,6 +45,7 @@ def main():
     p.add_argument('image', type=Path, help='The original decrypted ELF/PRX used for the build')
     p.add_argument('--session', type=Path, required=True, help='Fresh private session directory')
     p.add_argument('--disc', type=Path, help='Optional original extracted disc tree, mounted read-only')
+    p.add_argument('--local-adhoc', action='store_true', help='Isolated in-process PSP ad-hoc bus, no host networking')
     p.add_argument('--media-modules', action='store_true', help='Experimental decoder-backed firmware/media provider (requires --decoder)')
     p.add_argument('--texture-cache', action='store_true', help='Experimental exact-byte validated decoded texture cache, default off')
     p.add_argument('--gl-multistate', action='store_true', help='Experimental ordered multi-state tile groups; requires --gl-resident')
@@ -131,6 +132,7 @@ def main():
     if disc: argv += ['--disc',str(disc)]
     if decoder: argv += ['--decoder',str(decoder)]
     if a.media_modules: argv += ['--media-modules']
+    if a.local_adhoc: argv += ['--local-adhoc']
     if a.early_depth: argv += ['--early-depth']
     if a.gl_compute: argv += ['--gl-compute']
     if a.gl_canonical: argv += ['--gl-canonical']
@@ -161,7 +163,7 @@ def main():
             except subprocess.TimeoutExpired: proc.kill(); proc.wait()
     (session/'result.json').write_text(json.dumps({'returncode':rc,'profile_sha256':digest(mf),
         'source_image_sha256':m['source_image_sha256'],'native_executable_sha256':m['artifacts_sha256'][executable_name],
-        'ram_mib':ram,'entry_stack':stack,'entry_priority':priority,'diagnostic_missing':a.allow_missing,'frontend': 'x11' if a.window else 'diagnostic','audio_player': str(player) if player else None, 'experimental_media_modules':a.media_modules, 'experimental_early_depth':a.early_depth,'experimental_gl_compute':a.gl_compute,'experimental_texture_cache':a.texture_cache,'experimental_gl_batch':a.gl_batch,'experimental_gl_resident':a.gl_resident,'experimental_gl_multistate':a.gl_multistate,'experimental_gl_hardware':a.gl_hardware,'experimental_gl_canonical':a.gl_canonical, 'experimental_gl_canonical_adaptive':a.gl_canonical_adaptive, 'experimental_gl_canonical_ram_clut':a.gl_canonical_ram_clut},indent=2)+'\n')
+        'ram_mib':ram,'entry_stack':stack,'entry_priority':priority,'diagnostic_missing':a.allow_missing,'frontend': 'x11' if a.window else 'diagnostic','audio_player': str(player) if player else None, 'experimental_media_modules':a.media_modules,'local_adhoc':a.local_adhoc, 'experimental_early_depth':a.early_depth,'experimental_gl_compute':a.gl_compute,'experimental_texture_cache':a.texture_cache,'experimental_gl_batch':a.gl_batch,'experimental_gl_resident':a.gl_resident,'experimental_gl_multistate':a.gl_multistate,'experimental_gl_hardware':a.gl_hardware,'experimental_gl_canonical':a.gl_canonical, 'experimental_gl_canonical_adaptive':a.gl_canonical_adaptive, 'experimental_gl_canonical_ram_clut':a.gl_canonical_ram_clut},indent=2)+'\n')
     return rc  # Preserve native probe exit: complete=0, budget=3, fault/deadlock=4.
 
 

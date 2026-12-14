@@ -23,6 +23,7 @@ enum class OpcodeKind {
     Vflush,
     Vfpu,
     Unsupported,
+    Vcrs, Vdet,
 };
 
 struct DecodedInstruction {

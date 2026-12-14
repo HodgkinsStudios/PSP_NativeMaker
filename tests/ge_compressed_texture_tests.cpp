@@ -43,8 +43,12 @@ int main(){try{Runtime rt;auto&m=rt.memory();SoftwareGe ge;
     m.watch_vram_range(TV,4096);m.set_vram_access_observer([](void*opaque,bool write,std::uint32_t,std::size_t n)noexcept{if(!write){auto&c=*static_cast<Counts*>(opaque);++c.reads;c.bytes+=n;}},&observed);
     r=regs(8,TV);rect(m,0,0,1,1,1,1);m.zero(F,1024);ge.draw(m,r,6,2);check(pixel(m,0)==0xf8&&observed.reads==3&&observed.bytes==5,"DXT VRAM observed reads");
     colorblock(m,TV,0x001f,0,0);r=regs(8,TV);ge.draw(m,r,6,2);check(pixel(m,0)==0xf80000&&observed.reads==6&&observed.bytes==10,"DXT VRAM live mutation");m.set_vram_access_observer(nullptr,nullptr);m.clear_vram_watch_ranges();
-    // A compressed level must not cross VRAM mirrors, alias the output or
-    // advertise unsupported swizzling. Reject before any writes or advance.
-    for(unsigned trial=0;trial<3;++trial){r=trial==0?regs(8,0x041ffff0,8,3,3):trial==1?regs(8,F):regs(8);if(trial==2)set(r,0xc2,1);m.store32(F,0x12345678);bool rejected=false;try{ge.draw(m,r,6,2);}catch(const std::runtime_error&){rejected=true;}check(rejected&&r.vertex==V&&pixel(m,0)==0x12345678,"compressed preflight rejection");}
+    // Aliasing compressed levels use the same immutable pre-draw source as
+    // non-aliasing levels. Test all compressed formats, with a subsequent draw.
+    for(unsigned fmt=8;fmt<=10;++fmt){GuestMemory ref;SoftwareGe reference; m.zero(F,1024);ref.zero(F,1024);
+        for(auto *mem:{&m,&ref}){colorblock(*mem,F,0xf800,0x001f);mem->store32(F+8,0x12345678);mem->store32(F+12,0xfedcba98);rect(*mem,0,0,4,4,4,4);}
+        for(unsigned pass=0;pass<2;++pass){std::array<std::uint8_t,16> before{};ref.copy_out(F,before);ref.copy_in(T,before);r=regs(fmt,F);auto rr=regs(fmt,T);ge.draw(m,r,6,2);reference.draw(ref,rr,6,2);std::array<std::uint8_t,1024>a{},b{};m.copy_out(F,a);ref.copy_out(F,b);check(a==b&&r.vertex==rr.vertex,"compressed feedback snapshot parity and refresh");}}
+    // Crossing VRAM mirrors or unsupported swizzling remains invalid.
+    for(unsigned trial=0;trial<2;++trial){r=trial==0?regs(8,0x041ffff0,8,3,3):regs(8);if(trial==1)set(r,0xc2,1);m.store32(F,0x12345678);bool rejected=false;try{ge.draw(m,r,6,2);}catch(const std::runtime_error&){rejected=true;}check(rejected&&r.vertex==V&&pixel(m,0)==0x12345678,"compressed preflight rejection");}
     std::cout<<"PSP DXT1/3/5 selector/alpha/block pitch/partial block/filter/wrap/clamp and preflight tests passed\n";return 0;
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

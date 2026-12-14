@@ -17,7 +17,7 @@ using Event=std::tuple<bool,unsigned,std::size_t>;
 void observe(void*u,bool w,unsigned a,std::size_t n) noexcept {static_cast<std::vector<Event>*>(u)->emplace_back(w,a,n);}
 }
 int main(){try{
-    GuestMemory a,b;SoftwareGe direct,reference(true,true,true,true,false);std::mt19937 rng(83);
+    GuestMemory a,b;SoftwareGe direct,reference(true,true,true,true,false,false,true,false);std::mt19937 rng(83);
     vertex(a);vertex(b);std::vector<std::uint8_t> pixels(32*32*4),initial(64*64*4);unsigned cases=0;
     constexpr std::array<unsigned,4> addresses={0x08810000,0x48810000,0x04100000,0x04300000};
     for(auto addr:addresses)for(unsigned fmt=0;fmt<8;++fmt)for(unsigned flags=0;flags<8;++flags){
@@ -27,6 +27,20 @@ int main(){try{
         // A subsequent guest write must be seen, not cached by the renderer.
         for(auto*m:{&a,&b})m->store32(addr,0x12345678u^flags);ra.vertex=rb.vertex=V;direct.draw(a,ra,4,4);reference.draw(b,rb,4,4);check(a.vram_bytes()==b.vram_bytes(),"live texture mutation parity");++cases;
     }
+    // Feedback copies must match a non-aliasing reference with the identical
+    // pre-draw texture. Use a mirrored target address and subsequent draw to
+    // prove the snapshot is neither live during a draw nor retained across draws.
+    for(unsigned fmt=0;fmt<8;++fmt)for(unsigned flags=0;flags<8;++flags){
+        for(auto &x:initial)x=static_cast<std::uint8_t>(rng());
+        for(auto *m:{&a,&b})m->copy_in(F,initial);
+        auto ra=regs(0x04200000,fmt,flags),rb=regs(0x08810000,fmt,flags);
+        for(unsigned pass=0;pass<2;++pass){
+            std::vector<std::uint8_t> before(pixels.size());b.copy_out(F,before);b.copy_in(0x08810000,before);
+            ra.vertex=rb.vertex=V;direct.draw(a,ra,4,4);reference.draw(b,rb,4,4);
+            check(a.vram_bytes()==b.vram_bytes(),"feedback snapshot parity and refresh");++cases;
+        }
+    }
+    {std::vector<std::uint8_t> shared(pixels.size());b.copy_out(0x08810000,shared);a.copy_in(0x08810000,shared);}
     std::vector<Event> ea,eb;ea.reserve(200000);eb.reserve(200000);a.set_vram_access_observer(observe,&ea);b.set_vram_access_observer(observe,&eb);for(auto*m:{&a,&b}){m->watch_vram_range(F,64*64*4);m->watch_vram_range(0x04100000,pixels.size());}
     auto ra=regs(0x04100000,5,3),rb=ra;direct.draw(a,ra,4,4);reference.draw(b,rb,4,4);check(!ea.empty()&&ea==eb,"observer parity");check(a.vram_bytes()==b.vram_bytes(),"observed EDRAM parity");a.set_vram_access_observer(nullptr,nullptr);b.set_vram_access_observer(nullptr,nullptr);
     auto bench=[&](SoftwareGe&ge,GuestMemory&m,unsigned addr){auto r=regs(addr,5,2);auto start=std::chrono::steady_clock::now();for(unsigned i=0;i<600;++i){r.vertex=V;ge.draw(m,r,4,4);}return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();};

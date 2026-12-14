@@ -12,6 +12,10 @@
 #include <tuple>
 #include <type_traits>
 #include <limits>
+#include <cstdlib>
+#include <chrono>
+#include <thread>
+#include <system_error>
 namespace psp_nativemaker {
 namespace {
 using Color=std::array<unsigned,4>;
@@ -22,6 +26,16 @@ std::uint32_t pack(Color c,unsigned f){switch(f){case 0:return (c[0]>>3)|((c[1]>
 [[noreturn]]void unsupported(const char *why){throw std::runtime_error(std::string("software GE: ")+why);}
 // Reference pixel arithmetic, not a claim of bit-exact PSP rounding.
 bool compare(unsigned fn,unsigned a,unsigned b){switch(fn){case 0:return false;case 1:return true;case 2:return a==b;case 3:return a!=b;case 4:return a<b;case 5:return a<=b;case 6:return a>b;case 7:return a>=b;default:return false;}}
+// Preserve std::round's half-away-from-zero result after clamping to a
+// color channel. Do not use x+0.5: it can round a value just below a tie up.
+// Channel interpolation is finite by draw validation; retain the old path
+// for NaN, which must not be introduced by this optimization.
+unsigned round_channel(double x,bool fast){
+    if(!fast||std::isnan(x))return static_cast<unsigned>(std::clamp(std::round(x),0.,255.));
+    if(x<=0)return 0;if(x>=255)return 255;
+    const auto i=static_cast<unsigned>(x);
+    return i+unsigned(x-double(i)>=0.5);
+}
 unsigned mul255(unsigned a,unsigned b){return (a*b+127)/255;}
 unsigned lerp255(unsigned a,unsigned b,unsigned t){return (a*(255-t)+b*t+127)/255;}
 // Direct renderer spans remain event-local. The lease keeps owner attachment
@@ -50,6 +64,7 @@ struct Texture {
     std::shared_ptr<const std::vector<Color>> palette_owner{};
     const Color* palette_data=nullptr;
     std::size_t palette_count=0;
+    bool fast_raster=true;
     void bind_palette()noexcept{const auto entries=palette_owner?std::span<const Color>(*palette_owner):std::span<const Color>(decoded_palette);palette_data=entries.data();palette_count=entries.size();}
     std::span<const Color> palette_entries()const noexcept{return {palette_data,palette_count};}
     void prepare_palette(const GeRegisters&regs,std::shared_ptr<const std::vector<Color>> cached={}){
@@ -140,7 +155,7 @@ struct Texture {
         const auto &l=levels[level];u*=double(l.width)/width;v*=double(l.height)/height;
         if(!linear)return texel(level,static_cast<int>(std::floor(u)),static_cast<int>(std::floor(v)));
         u-=0.5;v-=0.5;auto x=static_cast<int>(std::floor(u)),y=static_cast<int>(std::floor(v));auto a=texel(level,x,y),b=texel(level,x+1,y),c=texel(level,x,y+1),d=texel(level,x+1,y+1);u-=x;v-=y;Color out{};
-        for(unsigned k=0;k<4;++k)out[k]=static_cast<unsigned>(std::clamp(std::round((a[k]*(1-u)+b[k]*u)*(1-v)+(c[k]*(1-u)+d[k]*u)*v),0.,255.));
+        for(unsigned k=0;k<4;++k)out[k]=round_channel((a[k]*(1-u)+b[k]*u)*(1-v)+(c[k]*(1-u)+d[k]*u)*v,fast_raster);
         return out;
     }
     Color sample(double u,double v,double gradient,double q)const{
@@ -199,6 +214,7 @@ struct Surface {
     // path, including its exact read/write order. No cached pixel values.
     std::uint8_t *direct_color=nullptr,*direct_depth=nullptr;
     bool early_depth=false;
+    bool fast_raster=true;
     static unsigned read_pixel(const std::uint8_t*p,unsigned n){
         if(n==2){std::uint16_t v;std::memcpy(&v,p,2);if constexpr(std::endian::native==std::endian::big)v=static_cast<std::uint16_t>((v>>8)|(v<<8));return v;}
         std::uint32_t v;std::memcpy(&v,p,4);if constexpr(std::endian::native==std::endian::big)v=((v&0xff)<<24)|((v&0xff00)<<8)|((v>>8)&0xff00)|(v>>24);return v;
@@ -247,8 +263,8 @@ struct Surface {
 };
 // Sample at pixel centers. Consistent half-open edge inclusion avoids shared-edge
 // double drawing. Physical PSP subpixel rounding still requires validation.
-double edge(Vertex a,Vertex b,double x,double y){return (b.x-a.x)*(y-a.y)-(b.y-a.y)*(x-a.x);}
-bool top_left(Vertex a,Vertex b){return b.y<a.y||(b.y==a.y&&b.x>a.x);}
+double edge(const Vertex&a,const Vertex&b,double x,double y){return (b.x-a.x)*(y-a.y)-(b.y-a.y)*(x-a.x);}
+bool top_left(const Vertex&a,const Vertex&b){return b.y<a.y||(b.y==a.y&&b.x>a.x);}
 struct PixelBox {int l,t,r,b;std::uint64_t work()const{return std::uint64_t(std::max(0,r-l))*std::uint64_t(std::max(0,b-t));}};
 PixelBox triangle_box(const Surface&s,const Vertex&a,const Vertex&b,const Vertex&c){
     if(edge(a,b,c.x,c.y)==0)return {};
@@ -523,18 +539,68 @@ bool gl_multistate(GlComputeRaster&gpu,std::span<const MultiGroup> groups,std::u
     ResidentTarget::pixels(p,coordinates,[&](unsigned x,unsigned y,std::size_t i){Surface::store_pixel(s.direct_color+(std::size_t(y)*s.pitch+x)*s.bytes,s.bytes,color[i]);if(depth_dirty)Surface::store_pixel(s.direct_depth+(std::size_t(y)*s.zpitch+x)*2,2,depth[i]);});
     return true;
 }
+// For a fixed row the original edge expression is monotone in x (including
+// IEEE rounded evaluation). Find the exact accepted interval by binary search
+// using the original predicate, not incremental edge arithmetic. Keep the
+// original per-fragment tests and interpolation order inside the interval.
+void clip_edge_row(const Vertex&a,const Vertex&b,bool inclusive,double cy,int&lo,int&hi){
+    if(lo>=hi)return;
+    auto inside=[&](int x){const auto e=edge(a,b,x+0.5,cy);return !(e<0||(e==0&&!inclusive));};
+    const bool first=inside(lo),last=inside(hi-1);
+    if(first&&last)return;
+    if(!first&&!last){hi=lo;return;}
+    int left=lo,right=hi;
+    while(left<right){const int mid=left+(right-left)/2;if(inside(mid)==first)left=mid+1;else right=mid;}
+    if(first)hi=left;else lo=left;
+}
+// The no-texture, unobserved, simple target path performs exactly the same
+// coverage, depth quantization, color interpolation and masked writes. With
+// disjoint validated targets and no fragment side effects, depth rejection
+// may precede color interpolation. All other draws retain the general path.
 void triangle(Surface&s,Vertex a,Vertex b,Vertex c,bool smooth){auto flat=c.color,flat2=c.secondary;double area=edge(a,b,c.x,c.y);if(area==0)return;if(area<0){std::swap(a,b);area=-area;}
     const auto [l,t,r,bot]=triangle_box(s,a,b,c);
     bool e0=top_left(b,c),e1=top_left(c,a),e2=top_left(a,b);
+    const bool no_secondary=a.secondary==Color{}&&b.secondary==Color{}&&c.secondary==Color{};
+    const bool simple=s.fast_raster&&s.direct_color&&(!(s.ztest||s.zwrite)||s.direct_depth)&&!s.texture&&!s.fog&&!s.stencil&&!s.blend&&!s.logic&&!s.color_test&&!s.alpha_test&&!s.dither_enabled&&no_secondary;
+    const bool uv_needed=!s.fast_raster||s.texture.has_value();
     const bool lod=s.texture&&s.texture->needs_lod()&&s.texture->lodmode==0;
     const double au=a.u*a.invw,bu=b.u*b.invw,cu=c.u*c.invw,av=a.v*a.invw,bv=b.v*b.invw,cv=c.v*c.invw,aq=a.texq*a.invw,bq=b.texq*b.invw,cq=c.texq*c.invw;
     const auto dx=[&](double A,double B,double C){return (A*(b.y-c.y)+B*(c.y-a.y)+C*(a.y-b.y))/area;};
     const auto dy=[&](double A,double B,double C){return (A*(c.x-b.x)+B*(a.x-c.x)+C*(b.x-a.x))/area;};
     const double ux=lod?dx(au,bu,cu):0,uy=lod?dy(au,bu,cu):0,vx=lod?dx(av,bv,cv):0,vy=lod?dy(av,bv,cv):0,qx=lod?dx(aq,bq,cq):0,qy=lod?dy(aq,bq,cq):0;
-    for(int y=t;y<bot;++y)for(int x=l;x<r;++x){double u=edge(b,c,x+0.5,y+0.5),v=edge(c,a,x+0.5,y+0.5),w=edge(a,b,x+0.5,y+0.5);if(u<0||v<0||w<0||(u==0&&!e0)||(v==0&&!e1)||(w==0&&!e2))continue;Color col=flat;if(smooth)for(unsigned k=0;k<4;++k)col[k]=static_cast<unsigned>(std::clamp(std::round((u*a.color[k]+v*b.color[k]+w*c.color[k])/area),0.,255.));Color sec=flat2;if(smooth)for(unsigned k=0;k<3;++k)sec[k]=static_cast<unsigned>(std::clamp(std::round((u*a.secondary[k]+v*b.secondary[k]+w*c.secondary[k])/area),0.,255.));
-        const auto den=u*aq+v*bq+w*cq,q=den/area,U=(u*au+v*bu+w*cu)/den,V=(u*av+v*bv+w*cv)/den;
-        const auto gradient=lod?std::max({std::abs(ux-U*qx),std::abs(uy-U*qy),std::abs(vx-V*qx),std::abs(vy-V*qy)})/q:0.;
-        s.put(x,y,(u*a.z+v*b.z+w*c.z)/area,col,U,V,sec,gradient,q,s.fog?(u*a.fog+v*b.fog+w*c.fog)/area:255.);}
+    auto rows=[&](int first,int last){for(int y=first;y<last;++y){int lo=l,hi=r;
+        if(s.fast_raster&&r-l>=32){clip_edge_row(b,c,e0,y+0.5,lo,hi);clip_edge_row(c,a,e1,y+0.5,lo,hi);clip_edge_row(a,b,e2,y+0.5,lo,hi);}
+        for(int x=lo;x<hi;++x){double u=edge(b,c,x+0.5,y+0.5),v=edge(c,a,x+0.5,y+0.5),w=edge(a,b,x+0.5,y+0.5);if(u<0||v<0||w<0||(u==0&&!e0)||(v==0&&!e1)||(w==0&&!e2))continue;
+        if(simple){
+            if(s.ztest||s.zwrite){auto* zp=s.direct_depth+(std::size_t(y)*s.zpitch+x)*2;const auto z=static_cast<std::uint16_t>(std::clamp((u*a.z+v*b.z+w*c.z)/area,0.,65535.));if(s.ztest&&!compare(s.zfunc,z,Surface::read_pixel(zp,2)))continue;if(s.zwrite)Surface::store_pixel(zp,2,z);}
+            Color col=flat;if(smooth)for(unsigned k=0;k<4;++k)col[k]=round_channel((u*a.color[k]+v*b.color[k]+w*c.color[k])/area,true);
+            auto* cp=s.direct_color+(std::size_t(y)*s.pitch+x)*s.bytes;const auto packed=pack(col,s.format);const auto old=s.mask?Surface::read_pixel(cp,s.bytes):0u;Surface::store_pixel(cp,s.bytes,(packed&~s.mask)|(old&s.mask));continue;
+        }
+        Color col=flat;if(smooth)for(unsigned k=0;k<4;++k)col[k]=round_channel((u*a.color[k]+v*b.color[k]+w*c.color[k])/area,s.fast_raster);Color sec=flat2;if(smooth&&(!s.fast_raster||!no_secondary))for(unsigned k=0;k<3;++k)sec[k]=round_channel((u*a.secondary[k]+v*b.secondary[k]+w*c.secondary[k])/area,s.fast_raster);
+        double U=0,V=0,q=1,gradient=0;
+        if(uv_needed){const auto den=u*aq+v*bq+w*cq;q=den/area;U=(u*au+v*bu+w*cu)/den;V=(u*av+v*bv+w*cv)/den;if(lod)gradient=std::max({std::abs(ux-U*qx),std::abs(uy-U*qy),std::abs(vx-V*qx),std::abs(vy-V*qy)})/q;}
+        s.put(x,y,(u*a.z+v*b.z+w*c.z)/area,col,U,V,sec,gradient,q,s.fog?(u*a.fog+v*b.fog+w*c.fog)/area:255.);}}};
+    // Optional host row workers, only for untextured draws on disjoint,
+    // validated, unobserved direct targets. Each worker owns distinct rows;
+    // triangle submission order is unchanged and all workers join here.
+    // Textures and guest-memory accessors stay on the original serial path.
+    unsigned workers=1;
+    if(s.fast_raster && !s.texture && s.direct_color && (!(s.ztest||s.zwrite)||s.direct_depth) &&
+       bot-t>=64 && std::uint64_t(std::max(0,r-l))*std::uint64_t(bot-t)>=65536){
+        if(const char* opt=std::getenv("NATIVEMAKER_RASTER_WORKERS")){
+            if(opt[0]>='2' && opt[0]<='4' && opt[1]=='\0')workers=unsigned(opt[0]-'0');
+        }
+    }
+    if(workers==1){rows(t,bot);return;}
+    std::array<std::jthread,3> pool;
+    unsigned launched=0;
+    for(;launched+1<workers;++launched){
+        const int first=t+(bot-t)*int(launched)/int(workers),last=t+(bot-t)*int(launched+1)/int(workers);
+        try {pool[launched]=std::jthread([&,first,last]{rows(first,last);});}
+        catch(const std::system_error&){break;}
+    }
+    rows(t+(bot-t)*int(launched)/int(workers),bot);
+    // jthread destruction joins before any draw state or lease is released.
 }
 // Reference aliased line raster. A pixel is a diamond in screen space; in
 // the rotated (x+y,x-y) basis its coverage region is a square. Include a
@@ -869,7 +935,7 @@ bool same_surface(const Surface&a,const Surface&b){
 }
 bool ram_source(std::uint32_t a){return psprecomp::GuestMemory::canonical(a)>=psprecomp::GuestMemory::kPhysicalBase;}
 }
-SoftwareGe::SoftwareGe(bool fast,bool projection,bool scratch,bool edram,bool tex,bool early,bool fast_geometry)noexcept:fast_inside_triangles_(fast),cache_inside_projection_(projection),draw_scratch_(scratch),direct_edram_(edram),direct_texture_(tex),early_depth_(early),fast_geometry_(fast_geometry){}
+SoftwareGe::SoftwareGe(bool fast,bool projection,bool scratch,bool edram,bool tex,bool early,bool fast_geometry,bool fast_raster)noexcept:fast_inside_triangles_(fast),cache_inside_projection_(projection),draw_scratch_(scratch),direct_edram_(edram),direct_texture_(tex),early_depth_(early),fast_geometry_(fast_geometry),fast_raster_(fast_raster){}
 bool SoftwareGe::ensure_canonical(psprecomp::GuestMemory&m){
     if(canonical_session_){if(!canonical_session_->owns_memory(m))throw std::logic_error("canonical GE owner changed during batch");return true;}
     // Attachment rejection is an ordinary pre-submission fallback only.
@@ -1094,6 +1160,7 @@ void SoftwareGe::draw_impl(psprecomp::GuestMemory&m,GeRegisters&r,unsigned prim,
         auto color_end=std::uint64_t(base)+std::uint64_t((bb-1)*pitch+rr)*bytes,z_end=std::uint64_t(zbase)+std::uint64_t((bb-1)*zpitch+rr)*2;
         if(base<z_end&&zbase<color_end)unsupported("overlapping color/depth buffers");}
     Surface surf{m,base,pitch,format,bytes,mask,l,t,rr,bb,zbase,zpitch,zfunc,ztest,zwrite,{},!clear&&((r.data(0x22)&1)!=0),r.data(0xdb)&7,(r.data(0xdb)>>8)&255,r.data(0xdb)>>16,{},{},!clear&&((r.data(0x27)&1)!=0),r.data(0xd8)&3,r.data(0xd9),r.data(0xda),{}};
+    surf.fast_raster=fast_raster_;
     DirectLease color_lease,depth_lease;
     std::array<DirectLease,8> texture_leases{};
     if(direct_edram_&&!gl_canonical_enabled_){
@@ -1116,6 +1183,7 @@ void SoftwareGe::draw_impl(psprecomp::GuestMemory&m,GeRegisters&r,unsigned prim,
         surf.stencil=Stencil{test&7,(test>>8)&255,test>>16,sf,zf,zp,format==1?1u:format==2?4u:8u};
     }
     if(surf.color_test&&r.data(0xd8)>3)unsupported("invalid color test state");
+    bool texture_feedback=false;
     if(!clear&&(r.data(0x1e)&1)){
         const auto mapping=r.data(0xc0),uvgen=mapping&3;
         if(mapping&~0x303u||(!through&&uvgen==3))unsupported("unsupported texture coordinate generation mode");
@@ -1146,7 +1214,7 @@ void SoftwareGe::draw_impl(psprecomp::GuestMemory&m,GeRegisters&r,unsigned prim,
             auto physical=psprecomp::GuestMemory::canonical(ta);
             if(physical>=0x04000000&&physical<0x04800000){physical=0x04000000+(physical-0x04000000)%0x200000;if(std::uint64_t(physical)+span>0x04200000)unsupported("texture crosses VRAM mirror");}
             const auto overlaps=[&](unsigned b,std::uint64_t end){return physical<end&&b<std::uint64_t(physical)+span;};
-            if(overlaps(base,std::uint64_t(base)+std::uint64_t((bb-1)*pitch+rr)*bytes)||((ztest||zwrite)&&overlaps(zbase,std::uint64_t(zbase)+std::uint64_t((bb-1)*zpitch+rr)*2)))unsupported("texture/render target feedback");
+            if(overlaps(base,std::uint64_t(base)+std::uint64_t((bb-1)*pitch+rr)*bytes)||((ztest||zwrite)&&overlaps(zbase,std::uint64_t(zbase)+std::uint64_t((bb-1)*zpitch+rr)*2)))texture_feedback=true;
             // Live contiguous EDRAM reads, not a texture cache. Preserve
             // observation and write-watch behavior and compressed fetch order.
             // The RAM candidate did not show repeatable speedup; keep RAM on
@@ -1158,6 +1226,7 @@ void SoftwareGe::draw_impl(psprecomp::GuestMemory&m,GeRegisters&r,unsigned prim,
         }
         const unsigned tw=levels[0].width,th=levels[0].height;
         surf.texture.emplace(Texture{m,tw,th,tf,bits,func&7,static_cast<bool>(wrap&1),static_cast<bool>(wrap&0x100),static_cast<bool>(func&0x100),static_cast<bool>(func&0x10000),swizzled,unpack(r.data(0xca),3),std::move(levels),minfilter,magfilter,lodmode,bias,slope,std::pmr::vector<Color>(resource)});
+        surf.texture->fast_raster=fast_raster_;
         // Validate indexed texels at every reachable level before any output writes.
         if(tf>=4&&tf<=7){
             auto&t=*surf.texture;const auto config=r.data(0xc5);
@@ -1323,12 +1392,32 @@ void SoftwareGe::draw_impl(psprecomp::GuestMemory&m,GeRegisters&r,unsigned prim,
         ++draw_work_stats_.calls[prim][bin];draw_work_stats_.candidate_pixels[prim][bin]+=work;
         if(work){const unsigned state=unsigned(bool(surf.texture))|(unsigned(bool(surf.blend))<<1)|(unsigned(bool(surf.stencil))<<2)|(unsigned(surf.ztest)<<3)|(unsigned(through)<<4);++draw_work_stats_.nonempty_state[state];}
     }
+    // Explicit, opt-in diagnostic. Report large scalar/GPU submissions before
+    // raster work starts, so a stalled draw can still be identified. No guest
+    // state, timing, or work budget is altered by this trace.
+    static const bool trace_large_draws=std::getenv("NATIVEMAKER_TRACE_LARGE_DRAWS")!=nullptr;
+    struct DrawTrace {bool enabled;std::chrono::steady_clock::time_point start;~DrawTrace(){if(enabled)std::cerr<<"ge_large_draw_end host_us="<<std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-start).count()<<'\n';}} trace{trace_large_draws&&work>=1000000,{}};
+    if(trace.enabled){trace.start=std::chrono::steady_clock::now();std::cerr<<"ge_large_draw prim="<<prim<<" vertices="<<count<<" triangles="<<triangles.size()<<" sprites="<<sprites.size()<<" candidates="<<work<<" scissor="<<l<<','<<t<<','<<rr<<','<<bb<<" texture="<<(surf.texture?int(surf.texture->format):-1)<<" texsize="<<(surf.texture?surf.texture->width:0)<<'x'<<(surf.texture?surf.texture->height:0)<<" feedback="<<texture_feedback<<" depth="<<ztest<<" smooth="<<smooth<<" direct="<<bool(surf.direct_color)<<','<<bool(surf.direct_depth)<<" zfunc="<<zfunc<<" zwrite="<<zwrite<<" blend="<<bool(surf.blend)<<" stencil="<<bool(surf.stencil)<<" alpha="<<surf.alpha_test<<" color_test="<<surf.color_test<<" fog="<<bool(surf.fog)<<" dither="<<surf.dither_enabled<<" logic="<<bool(surf.logic)<<'\n';}
+    // EDRAM texture/target feedback is modeled as a per-draw immutable
+    // source snapshot (experimental; precise PSP texture cache ordering is
+    // not verified). Never batch or GPU-reside this path. The prior source
+    // hazard flush has committed preceding draws before any texture fetch.
+    if(texture_feedback){
+        batch_candidate=false;
+        flush_batch(GeFlushReason::SourceHazard);
+        auto &tex=*surf.texture;std::size_t count=0;
+        for(const auto &lv:tex.levels)count+=std::size_t(lv.width)*lv.height;
+        auto snapshot=std::make_shared<std::vector<std::uint32_t>>();snapshot->reserve(count);
+        for(unsigned level=0;level<tex.levels.size();++level){const auto &lv=tex.levels[level];for(unsigned y=0;y<lv.height;++y)for(unsigned x=0;x<lv.width;++x)snapshot->push_back(pack(tex.texel(level,x,y),3));}
+        tex.decoded_owner=std::move(snapshot);std::size_t offset=0;
+        for(auto &lv:tex.levels){lv.decoded=tex.decoded_owner->data()+offset;offset+=std::size_t(lv.width)*lv.height;lv.direct=nullptr;}
+    }
     // Bounded decoded texture cache. Raw bytes and the complete palette
     // interpretation are compared on every use, including RAM, EDRAM mirrors,
     // swizzled/compressed data, and every mip level. A pointer or address alone
     // never proves freshness. All validation above still happens before writes.
     // No cache reads/writes with an observer or write watch; never cache feedback.
-    if(texture_cache_enabled_&&surf.texture){
+    if(texture_cache_enabled_&&surf.texture&&!texture_feedback){
         auto&t=*surf.texture;DirectLease cache_eligibility;
         // A temporary unobserved span proves the same cache eligibility as
         // before; never retain it or its pointer in metadata-only groups.
@@ -1364,7 +1453,7 @@ void SoftwareGe::draw_impl(psprecomp::GuestMemory&m,GeRegisters&r,unsigned prim,
         }else ++texture_cache_stats_.bypasses;
     }
     bool metadata_safe=false;
-    if(gl_canonical_enabled_&&direct_edram_&&(batch_candidate||(!triangles.empty()&&work))){
+    if(!texture_feedback&&gl_canonical_enabled_&&direct_edram_&&(batch_candidate||(!triangles.empty()&&work))){
         DirectLease c,z;
         metadata_safe=borrow_direct(m,base,std::size_t((bb-1)*pitch+rr)*bytes,c)!=nullptr;
         if(metadata_safe&&(ztest||zwrite))metadata_safe=borrow_direct(m,zbase,std::size_t((bb-1)*zpitch+rr)*2,z)!=nullptr;
@@ -1439,7 +1528,7 @@ void SoftwareGe::draw_impl(psprecomp::GuestMemory&m,GeRegisters&r,unsigned prim,
     for(auto &segment:lines)line(surf,segment[0],segment[1],smooth);
     unsigned gl_reasons=(!points.empty()||!lines.empty())?1u:0u;
     const bool solid=!sprites.empty()&&!surf.texture&&!surf.alpha_test&&!surf.color_test&&!surf.blend&&!surf.stencil&&!surf.fog&&!surf.dither_enabled&&!surf.logic&&!surf.ztest&&surf.direct_color&&(!surf.zwrite||surf.direct_depth);
-    const bool gpu_draw=gl_&&!gl_reasons&&(sprites.empty()?gl_triangles(*gl_,surf,triangles,smooth,gl_minimum_work_,gl_reasons):!solid&&gl_sprites(*gl_,surf,sprites,projective_rectangles,gl_minimum_work_,gl_reasons));
+    const bool gpu_draw=gl_&&!texture_feedback&&!gl_reasons&&(sprites.empty()?gl_triangles(*gl_,surf,triangles,smooth,gl_minimum_work_,gl_reasons):!solid&&gl_sprites(*gl_,surf,sprites,projective_rectangles,gl_minimum_work_,gl_reasons));
     if(!gpu_draw){if(gl_)gl_->fallback(gl_reasons);for(auto &tri:triangles)triangle(surf,tri[0],tri[1],tri[2],smooth);
         for(auto &pair:sprites){if(solid&&solid_sprite(surf,pair[1],sprite_box(surf,pair[0],pair[1])))continue;if(projective_rectangles)projective_sprite(surf,pair[0],pair[1]);else sprite(surf,pair[0],pair[1]);}}
 

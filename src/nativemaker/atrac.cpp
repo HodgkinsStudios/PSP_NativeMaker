@@ -4,7 +4,7 @@
 #include <cstring>
 namespace psp_nativemaker {
 namespace {
-constexpr std::uint32_t api_fail=0x80630002,no_id=0x80630003,bad_id=0x80630005,unknown_format=0x80630006,all_loaded=0x80630009,too_small=0x80630011,bad_alignment=0x80630014,bad_sample=0x80630015,no_loop=0x80630021,no_second=0x80630022,all_decoded=0x80630024,bad_pointer=0x800200d3,add_too_big=0x80630018,buffer_empty=0x80630023;
+constexpr std::uint32_t api_fail=0x80630002,no_id=0x80630003,bad_id=0x80630005,unknown_format=0x80630006,wrong_codec=0x80630007,all_loaded=0x80630009,too_small=0x80630011,bad_alignment=0x80630014,bad_sample=0x80630015,no_loop=0x80630021,no_second=0x80630022,all_decoded=0x80630024,bad_pointer=0x800200d3,add_too_big=0x80630018,buffer_empty=0x80630023;
 constexpr std::size_t max_input=16*1024*1024,max_pcm_frames=16*1024*1024;
 std::uint32_t le(std::span<const std::uint8_t>b,std::size_t p,unsigned n){std::uint32_t x=0;for(unsigned i=0;i<n;++i)x|=std::uint32_t(b[p+i])<<(i*8);return x;}
 bool tag(std::span<const std::uint8_t>b,std::size_t p,const char*t){return p<=b.size()&&b.size()-p>=4&&!std::memcmp(b.data()+p,t,4);}
@@ -55,11 +55,14 @@ void put32(std::vector<std::uint8_t>&b,std::size_t pos,std::uint32_t value){for(
 std::optional<AtracTrack> parse_atrac_wave(std::span<const std::uint8_t>b){return parse_wave(b,false);}
 Atrac::Context *Atrac::find(std::uint32_t id){return id<contexts_.size()&&contexts_[id]?&*contexts_[id]:nullptr;}
 bool Atrac::pointer(std::uint32_t p)const{return p&&!(p&3)&&rt_.memory().contains(p,4);}
-std::uint32_t Atrac::load(std::uint32_t address,std::uint32_t size){
+std::uint32_t Atrac::load(std::uint32_t address,std::uint32_t size,std::optional<std::uint32_t> replace){
+    if(replace&&!find(*replace))return bad_id;
     if(size<12||size>max_input||!address||!rt_.memory().contains(address,size))return too_small;
     std::vector<std::uint8_t> input(size);rt_.memory().copy_out(address,input);auto track=parse_wave(input,true);if(!track)return unknown_format;
     // Default PSP-like allocation: two AT3+, two AT3 slots; remaining slots unused.
-    unsigned begin=track->samples_per_frame==2048?0:2,end=begin+2,id=begin;for(;id<end&&contexts_[id];++id){}if(id==end)return no_id;
+    unsigned begin=track->samples_per_frame==2048?0:2,end=begin+2,id=begin;
+    if(replace){id=*replace;if(id<begin||id>=end)return wrong_codec;}
+    else{for(;id<end&&contexts_[id];++id){}if(id==end)return no_id;}
     if(!decoder_)return api_fail;
     Context c;c.track=*track;c.guest_buffer=address;
     if(size<track->file_size){
@@ -76,7 +79,7 @@ std::uint32_t Atrac::load(std::uint32_t address,std::uint32_t size){
         // Trim codec priming and trailing pad, retain logical sample coordinates.
         auto first=pcm->begin()+static_cast<std::ptrdiff_t>(track->first_skip*2);std::move(first,first+track->samples*2,pcm->begin());pcm->resize(track->samples*2);c.pcm=std::move(*pcm);
     }
-    contexts_[id]=std::move(c);return id;
+    contexts_[id]=std::move(c);return replace?0u:id;
 }
 bool Atrac::refresh_prefix(Context& c){
     const auto &t=c.track;
@@ -168,9 +171,21 @@ std::uint32_t Atrac::query(std::uint32_t id,unsigned kind,std::uint32_t a,std::u
     }return 0;
 }
 std::uint32_t Atrac::loops(std::uint32_t id,std::uint32_t raw){auto c=find(id);if(!c)return bad_id;auto n=std::bit_cast<std::int32_t>(raw);if(n< -1)return bad_sample;if(n&&!c->track.loop)return no_loop;c->loops=n;return 0;}
+std::uint32_t Atrac::metadata(std::uint32_t id,std::uint32_t out,bool bitrate){
+    auto c=find(id);if(!c)return bad_id;
+    if(!pointer(out))return bad_pointer;
+    const auto &t=c->track;
+    // The PSP reports a rounded nominal kilobit rate from codec frame size.
+    const auto scaled=t.bytes_per_frame*352800u/1000u;
+    const auto rate=t.samples_per_frame==2048?((scaled/2048u+8u)&~15u):(scaled+511u)/1024u;
+    rt_.memory().store32(out,bitrate?rate:t.channels);return 0;
+}
 void Atrac::install_imports(const std::shared_ptr<Atrac>&s){
     auto add=[&](auto nid,auto fn){rt_.register_hle("sceAtrac3plus",nid,[s,fn](auto&r,auto&c){c.set_gpr(2,fn(*s,r,c));});};
     add(0x7a20e7afu,[](auto&s,auto&,auto&c){return s.load(c.gpr[4],c.gpr[5]);});
+    add(0x0e2a73abu,[](auto&s,auto&,auto&c){return s.load(c.gpr[5],c.gpr[6],c.gpr[4]);});
+    add(0x31668baau,[](auto&s,auto&,auto&c){return s.metadata(c.gpr[4],c.gpr[5],false);});
+    add(0xa554a158u,[](auto&s,auto&,auto&c){return s.metadata(c.gpr[4],c.gpr[5],true);});
     add(0x61eb33f5u,[](auto&s,auto&,auto&c){return s.release(c.gpr[4]);});
     add(0x6a8c3cd5u,[](auto&s,auto&r,auto&c){auto a=r.guest_arg(c,4);if(!a)return bad_pointer;return s.decode(c.gpr[4],c.gpr[5],c.gpr[6],c.gpr[7],*a);});
     add(0x9ae849a7u,[](auto&s,auto&,auto&c){return s.query(c.gpr[4],0,c.gpr[5]);});

@@ -147,6 +147,16 @@ public:
  std::uint32_t init(std::uint32_t pool,std::uint32_t callpri,std::uint32_t callstack,std::uint32_t netpri,std::uint32_t netstack){if(session_)return already;if(!bus_||!unicast(mac_))return unsupported;if(pool<1024||pool>max_pool||callpri<8||callpri>119||netpri<8||netpri>119||callstack<512||netstack<512)return invalid;bus_->clean();if(bus_->participants.contains(mac_))return invalid_addr;session_=std::make_shared<Participant>();bus_->participants[mac_]=session_;pool_=pool;return 0;}
  std::uint32_t term(){if(!session_)return not_init;if(adhoc_)return 0x80410714;bus_->purge(mac_);session_.reset();pool_=0;bus_->clean();return 0;}
  std::uint32_t local(std::uint32_t out){if(!session_)return not_init;if(!ptr(mem(),out,6))return invalid_addr;mem().copy_in(out,mac_);return 0;}
+ // Virtual device identity is independent of network initialization. It
+ // never exposes host NIC identity, and a missing bus leaves the radio off.
+ std::uint32_t wlan_address(std::uint32_t out){if(!ptr(mem(),out,6))return 0x800200d3u;if(!unicast(mac_))return unsupported;mem().copy_in(out,mac_);return 0;}
+ std::uint32_t wlan_switch()const{return bus_&&unicast(mac_)?1u:0u;}
+ void parse_mac(std::uint32_t text,std::uint32_t out){
+  if(!ptr(mem(),text,18)||!ptr(mem(),out,6))return;
+  std::array<std::uint8_t,18> input{};mem().copy_out(text,input);if(input.back())return;
+  auto hex=[](unsigned c)->int{if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return c-'a'+10;if(c>='A'&&c<='F')return c-'A'+10;return -1;};
+  MacAddress value{};for(unsigned i=0;i<6;++i){auto a=hex(input[i*3]),b=hex(input[i*3+1]);if(a<0||b<0||(i<5&&input[i*3+2]!=':'))return;value[i]=static_cast<std::uint8_t>(a*16+b);}mem().copy_in(out,value);
+ }
  std::uint32_t format(std::uint32_t a,std::uint32_t b){auto mac=read_mac(mem(),a);if(!mac||!ptr(mem(),b,18))return invalid_addr;constexpr char h[]="0123456789abcdef";std::array<std::uint8_t,18> result{};for(unsigned i=0;i<6;++i){result[i*3]=h[(*mac)[i]>>4];result[i*3+1]=h[(*mac)[i]&15];if(i<5)result[i*3+2]=':';}mem().copy_in(b,result);return 0;}
  std::uint32_t adhoc_init(){if(!session_)return not_init;if(adhoc_)return already;adhoc_=true;return 0;}
  std::uint32_t adhoc_term(){if(!adhoc_)return not_init;if(ctl_)return ctl_busy;bus_->purge(mac_);sockets_.clear();allocated_=0;adhoc_=false;bus_->clean();return 0;}
@@ -158,6 +168,9 @@ public:
 };
 }
 void install_network(psprecomp::Runtime&r,std::shared_ptr<LocalAdhocBus> bus,MacAddress mac,ResolverRecords records,std::shared_ptr<Scheduler> scheduler){auto s=std::make_shared<Net>(r,std::move(bus),mac,std::move(records),std::move(scheduler));auto add=[&](const char*lib,auto nid,auto f){r.register_hle(lib,nid,[s,f](auto&r,auto&c){c.set_gpr(2,f(*s,r,c));});};
+ add("sceWlanDrv",0x0c622081u,[](auto&s,auto&,auto&c){return s.wlan_address(c.gpr[4]);});
+ add("sceWlanDrv",0xd7763699u,[](auto&s,auto&,auto&){return s.wlan_switch();});
+ r.register_hle("sceNet",0xd27961c9u,[s](auto&,auto&c){s->parse_mac(c.gpr[4],c.gpr[5]);});
  add("sceNetAdhocctl",0xe26f226eu,[](auto&s,auto&,auto&c){return s.ctl_init(c.gpr[4],c.gpr[5],c.gpr[6]);});
  add("sceNetAdhocctl",0x9d689e13u,[](auto&s,auto&,auto&){return s.ctl_term();});
  add("sceNetAdhocctl",0x0ad043edu,[](auto&s,auto&,auto&c){return s.ctl_connect(c.gpr[4]);});

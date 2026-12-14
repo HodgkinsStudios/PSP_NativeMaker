@@ -99,6 +99,35 @@ int main(int argc,char**argv){try{
    auto header=prefix;header.resize(st->data_offset-1);check(stream.load(header)==0x80630006,"truncated metadata not accepted");
    auto loop_prefix=v;loop_prefix.pop_back();check(stream.load(loop_prefix)==0x80630006,"unsupported partial loop rejected");
  }
+ // Replacing an allocated track must be transactional, including on decoder failure.
+ {
+   bool fail=false;
+   F replace([&](auto bytes,auto&track)->std::optional<std::vector<std::int16_t>>{if(fail)return {};return synthetic(bytes,track);});
+   auto id=replace.load(v);check(id==2,"replacement fixture ID");
+   check(replace.call(0x31668baa,id,info)==0&&replace.get(0)==2,"source channels");
+   check(replace.call(0xa554a158,id,info)==0&&replace.get(0)==33,"ATRAC3 nominal bitrate");
+   check(replace.call(0x31668baa,99,info)==0x80630005&&replace.get(0)==33,"invalid metadata ID preserves output");
+   check(replace.call(0xa554a158,id,0)==0x800200d3,"invalid bitrate pointer");
+   check(replace.call(0x6a8c3cd5,id,out,info,info+4,info+8)==0&&replace.get(0)==855,"old track cursor advances");
+   auto mono=v;mono[22]=1;replace.r.memory().copy_in(buf,mono);
+   fail=true;check(replace.call(0x0e2a73ab,id,buf,mono.size())==0x80630002,"failed replacement");
+   check(replace.call(0x31668baa,id,info)==0&&replace.get(0)==2,"failed replacement preserves metadata");
+   check(replace.call(0x36faabfb,id,info)==0&&replace.get(0)==845,"failed replacement preserves cursor");
+   fail=false;check(replace.call(0x0e2a73ab,id,buf,mono.size())==0,"replace same ID with new source");
+   check(replace.call(0x31668baa,id,info)==0&&replace.get(0)==1,"new mono source metadata");
+   check(replace.call(0x36faabfb,id,info)==0&&replace.get(0)==855,"replacement resets cursor");
+   // Valid ATRAC3+ metadata, incompatible with an allocated ATRAC3 slot.
+   std::vector<std::uint8_t> plus;tag(plus,"RIFF");put(plus,4,0);tag(plus,"WAVE");tag(plus,"fmt ");put(plus,4,40);
+   put(plus,2,0xfffe);put(plus,2,2);put(plus,4,44100);put(plus,4,12058);put(plus,2,560);put(plus,2,0);plus.resize(44);
+   const std::array<std::uint8_t,16> guid{0xbf,0xaa,0x23,0xe9,0x58,0xcb,0x71,0x44,0xa1,0x19,0xff,0xfa,0x01,0xe4,0xce,0x62};
+   plus.insert(plus.end(),guid.begin(),guid.end());tag(plus,"data");put(plus,4,560);plus.resize(plus.size()+560);
+   for(unsigned i=0;i<4;++i)plus[4+i]=static_cast<std::uint8_t>((plus.size()-8)>>(8*i));
+   check(parse_atrac_wave(plus).has_value(),"valid ATRAC3+ metadata fixture");replace.r.memory().copy_in(buf,plus);
+   check(replace.call(0x0e2a73ab,id,buf,plus.size())==0x80630007,"cross-codec replacement rejected");
+   auto plusid=replace.load(plus);check(plusid==0&&replace.call(0xa554a158,plusid,info)==0&&replace.get(0)==96,"ATRAC3+ nominal bitrate");
+   check(replace.call(0x0e2a73ab,99,buf,mono.size())==0x80630005,"replacement requires live ID");
+   check(replace.load(v)==3&&replace.load(v)==0x80630003,"replacement does not consume extra ID");
+ }
  F f(synthetic);auto id=f.load(v);check(id==2,"ID allocation");check(f.load(v)==3&&f.load(v)==0x80630003,"ID exhaustion");check(f.call(0x61eb33f5,3)==0,"release");check(f.call(0x9ae849a7,id,info)==0&&f.get(0)==0xffffffff,"all loaded");check(f.call(0x36faabfb,id,info)==0&&f.get(0)==855,"partial first frame");check(f.call(0xa2bba8be,id,info,info+4,info+8)==0&&f.get(0)==1699&&f.get(1)==100&&f.get(2)==800,"sample metadata");check(f.call(0x5d268707,id,info,info+4,info+8)==0&&f.get(0)==buf&&f.get(1)==0&&f.get(2)==0,"stream complete");check(f.call(0x7db31251,id,0)==0x80630009&&f.call(0x83e85ea0,id,info,info+4)==0x80630022,"no further buffers");check(f.call(0x868120b5,id,1)==0,"set loop");check(f.call(0x6a8c3cd5,id,out+1,info,info+4,info+8)==0x80630014,"alignment");check(f.call(0x6a8c3cd5,id,out,info,info+4,info+8)==0&&f.get(0)==801&&f.get(1)==0&&f.r.memory().load16(out)==169,"loop boundary");
  ModuleLoader loader(f.r);auto elf=Elf32Image::from_file(argv[1]);loader.load("atrac",elf,sha256_file(argv[1]),root);module_atrac_fixture::register_generated_functions(f.r);check(loader.link_imports().installed,"native ATRAC link");AllegrexContext x{};x.pc=root;x.set_gpr(4,id);x.set_gpr(5,out);x.set_gpr(6,info);x.set_gpr(7,info+4);x.set_gpr(29,sp);x.set_gpr(31,0xfffffff0);f.r.memory().store32(sp+16,info+8);auto tid=f.s->adopt(x,32);check(f.s->run(100,4)==Scheduler::Result::Complete,"native ATRAC completion");check(f.s->context(tid)->gpr[2]==0&&f.get(0)==755&&f.r.memory().load16(out)==269,"native decode ABI after loop");check(f.call(0x6a8c3cd5,id,out,info,info+4,info+8)==0&&f.get(0)==845&&f.get(1)==1,"last frame");check(f.call(0x6a8c3cd5,id,out,info,info+4,info+8)==0x80630024&&f.get(0)==0,"decode exhausted");check(f.call(0x61eb33f5,id)==0&&f.call(0x61eb33f5,id)==0x80630005,"release stale ID");std::cout<<"ATRAC RIFF bounds, synthetic backend, IDs, loop and native decode ABI passed\n";return 0;
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

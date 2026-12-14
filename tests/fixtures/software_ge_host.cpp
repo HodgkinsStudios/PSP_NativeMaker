@@ -106,7 +106,7 @@ int main(int argc,char**argv){if(argc!=2)return 2;try{
   f.words({0x01809000,0xc9000102,0xca000000,0x04060002,0x0f000000,0x0c000000});f.en();check(f.s->run(10,1)==Scheduler::Result::Complete&&f.p32(0,0)==0x101010,"texture environment blend");
   f.words({0x01809000,0xc9010104,0x04060002,0x0f000000,0x0c000000});f.en();check(f.s->run(10,1)==Scheduler::Result::Complete&&f.p32(0,0)==0xffffff,"add and double saturate");
  }
- {F f;f.texvert(0,0,0,0xffffffff,0,0);f.texvert(1,1,1,0xffffffff,1,1);f.words({0x10080000,0x01809000,0x1280011e,0x9d000200,0xd2000003,0xd5000000,0x1e000001,0xa0000000,0xa8040008,0xb8000000,0xc3000003,0xc9000103,0x04060002,0x0f000000,0x0c000000});f.en();check(f.s->run(10,1)==Scheduler::Result::Fault&&f.p32(0,0)==0,"reject texture feedback before writes");}
+ {F f;f.r.memory().store32(fb,0xff123456);f.texvert(0,0,0,0xffffffff,0,0);f.texvert(1,1,1,0xffffffff,2,2);f.words({0x10080000,0x01809000,0x1280011e,0x9d000200,0xd2000003,0xd5000401,0x1e000001,0xa0000000,0xa8040008,0xb8000000,0xc3000003,0xc9000103,0x04060002,0x0f000000,0x0c000000});f.en();check(f.s->run(10,1)==Scheduler::Result::Complete&&f.p32(0,0)==0xff123456&&f.p32(1,1)==0x00123456&&f.p32(2,2)==0,"texture feedback snapshot and coverage");}
  // Distinct mip memory, LOD modes, signed bias and trilinear sampling.
  {F f;constexpr unsigned l0=0x0880b000,l1=0x0880c000;
   for(unsigned i=0;i<16;++i)f.r.memory().store32(l0+4*i,0xff0000ff);

@@ -33,6 +33,8 @@ struct NativeSessionConfig {
     bool experimental_gl_canonical=false;
     bool experimental_gl_canonical_adaptive=false;
     bool experimental_gl_canonical_ram_clut=false;
+    // An isolated in-process PSP ad-hoc bus; no host sockets or discovery.
+    bool local_adhoc=false;
 };
 // One common setup path for diagnostic and future interactive hosts. Keep
 // service handles private to the owning host thread. No guest code patches.

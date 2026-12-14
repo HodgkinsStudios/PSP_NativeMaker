@@ -61,6 +61,17 @@ flowchart LR
 
 Generated code is linked against the matching runtime at build time. Unsupported instructions/imports, loader errors and execution faults require investigation; there is no dynamic translation fallback. The optional logical-partition mode separates generated C++ file size from scheduler-visible boundaries, while explicit compiler optimization ranges permit controlled comparisons. Both are experimental and opt-in.
 
+## Recent runtime development (unreleased)
+
+The current main-branch development update extends the 0.1.0 preview without changing the AOT architecture or release version:
+
+- **Storage:** exact-case disc lookup and validated original-sector sidecars, bounded file status, mount-confined remove/rmdir and Linux same-directory non-overwriting rename.
+- **Firmware and CPU:** virtual power callbacks, nonblocking volatile-memory lock/unlock and aliases, virtual WLAN/MAC state, and VCRS/VDET static lowering; broader PSP timing and blocking waits remain incomplete.
+- **Graphics:** experimental per-draw texture feedback snapshots and reference-checked scalar raster improvements. Optional synchronous 2–4 row workers are disabled by default; enable with `NATIVEMAKER_RASTER_WORKERS=4` for controlled comparisons.
+- **Audio:** allocated ATRAC context replacement and channel/nominal bitrate queries. Streaming loops and secondary buffers remain unsupported.
+
+All changes are generic and exercised with asset-free fixtures. See the detailed [capabilities](docs/CAPABILITIES.md), [runtime compatibility notes](docs/DISC_LAYOUT_AND_FEEDBACK.md), [firmware notes](docs/POWER_WLAN_VFPU.md), [GE optimization notes](docs/GE_RASTER_OPTIMIZATION.md) and [ATRAC notes](docs/ATRAC_SERVICES.md). No commercial title data or generated title code is distributed.
+
 ## Documentation
 
 | Start here | Reference |

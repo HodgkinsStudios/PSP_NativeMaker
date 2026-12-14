@@ -53,7 +53,7 @@ NativeSession::NativeSession(NativeSessionConfig c,const GeneratedModule& genera
 #endif
     install_atrac(runtime,atrac);auto mpeg=install_mpeg(runtime,scheduler,video,atrac,video_stream);
     auto umd=install_umd(runtime,clock,scheduler,[io,has_disc=!config_.disc.empty()](bool enabled){if(io&&has_disc)io->set_available("disc0",enabled);});if(!config_.disc.empty())umd->set_medium(true);
-    install_firmware(runtime,clock);utility_dialogs=install_utility_dialogs(runtime,clock,false,save,config_.message_dialog_enabled);install_network(runtime,{}, {}, {},scheduler);install_inet(runtime);install_apctl(runtime,scheduler);install_interrupts(runtime,scheduler,true);
+    install_firmware(runtime,clock,{},scheduler);utility_dialogs=install_utility_dialogs(runtime,clock,false,save,config_.message_dialog_enabled);install_network(runtime,config_.local_adhoc?make_local_adhoc_bus():nullptr, {0x02,0,0,0,0,1}, {},scheduler);install_inet(runtime);install_apctl(runtime,scheduler);install_interrupts(runtime,scheduler,true);
     auto manager=install_module_manager(runtime,scheduler,loader,[io](std::string_view path){return io?io->read_file(path):std::optional<std::vector<std::uint8_t>>{};},config_.allow_missing);
 #ifdef PSP_NATIVEMAKER_POSIX_IO
     if(config_.media_firmware_providers&&(!config_.decoder.is_absolute()||!std::filesystem::is_regular_file(config_.decoder)||::access(config_.decoder.c_str(),X_OK)!=0))throw std::invalid_argument("Media firmware providers require an executable decoder");

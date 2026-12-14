@@ -8,19 +8,24 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <map>
-#include <set>
+#include <sstream>
 #include <limits>
 #include <optional>
 #include <stdexcept>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#include <linux/fs.h>
+#endif
 #include <utility>
 namespace psp_nativemaker {
 namespace {
+constexpr std::string_view layout_name=".nativemaker-iso-layout.tsv";
 constexpr std::uint32_t invalid=0x80010016, badfd=0x80010009, denied=0x8001000d, readonly=0x8001001e, noent=0x80010002, ioerr=0x80010005, nodev=0x80010013, badptr=0x800200d3, async_busy=0x80020329, no_async=0x8002032a;
 std::uint32_t error(int e) {
-    switch(e){case ENODEV:return nodev;case ENOENT:return noent;case EBADF:return badfd;case EACCES:case EPERM:case ELOOP:return denied;case EROFS:return readonly;case EEXIST:return 0x80010011;case ENOTDIR:return 0x80010014;case EISDIR:return 0x80010015;case ENOSPC:return 0x8001001c;case EINVAL:case EOVERFLOW:return invalid;case EMFILE:case ENFILE:return 0x80010018;default:return ioerr;}
+    switch(e){case ENODEV:return nodev;case ENOENT:return noent;case EBADF:return badfd;case EACCES:case EPERM:case ELOOP:return denied;case EROFS:return readonly;case EEXIST:return 0x80010011;case ENOTDIR:return 0x80010014;case ENOTEMPTY:return 0x8001005a;case EXDEV:return 0x80020322;case EISDIR:return 0x80010015;case ENOSPC:return 0x8001001c;case EINVAL:case EOVERFLOW:return invalid;case EMFILE:case ENFILE:return 0x80010018;default:return ioerr;}
 }
 struct Fd {int n=-1; explicit Fd(int fd=-1):n(fd){} ~Fd(){if(n>=0)::close(n);} Fd(Fd&& x) noexcept:n(std::exchange(x.n,-1)){} Fd& operator=(Fd&& x) noexcept{if(this!=&x){if(n>=0)::close(n);n=std::exchange(x.n,-1);}return *this;} Fd(const Fd&)=delete;};
 std::string lower(std::string_view s){std::string r(s);for(char &c:r)if(c>='A'&&c<='Z')c=char(c-'A'+'a');return r;}
@@ -45,7 +50,7 @@ std::uint64_t result64(std::uint32_t v){return static_cast<std::uint64_t>(static
 struct DeviceIo::Impl {
     static constexpr std::uint64_t sector_size=2048;
     struct Extent {std::string path;std::uint64_t length,padded;dev_t dev;ino_t ino;};
-    struct DiscLayout {std::map<std::uint32_t,Extent> extents;std::map<std::string,std::uint32_t> by_path;};
+    struct DiscLayout {std::map<std::uint32_t,Extent> extents;std::map<std::string,std::uint32_t> by_path;bool original_sectors=false;};
     struct RawView {std::uint64_t base,length,cursor,file_length;};
     struct Mount {Fd fd;bool writable;bool available=true;std::uint64_t generation=0;std::shared_ptr<DiscLayout> layout{};}; struct File{Fd fd;bool read,write;std::string device;std::uint64_t generation;std::optional<RawView> raw{};};
     struct Path {Fd dir;std::string leaf;bool writable;std::string device;std::uint64_t generation;std::string relative;};
@@ -72,6 +77,8 @@ struct DeviceIo::Impl {
         std::vector<std::string> parts;
         while(!rest.empty()){auto slash=rest.find('/');auto part=rest.substr(0,slash);if(!part.empty()&&part!="."){if(part==".."||part.find_first_of(":\\\0",0,3)!=part.npos)throw EACCES;parts.emplace_back(part);}if(slash==rest.npos)break;rest.remove_prefix(slash+1);}
         if(parts.empty()){if(allow_root)return {std::move(dir),".",it->second.writable,it->first,it->second.generation,""};throw EISDIR;}
+        // Host-only metadata is never part of the guest namespace.
+        if(it->second.layout&&it->second.layout->original_sectors&&lower(parts.front())==layout_name)throw ENOENT;
         std::string relative;
         for(std::size_t i=0;i+1<parts.size();++i){auto n=resolve_name(dir.n,parts[i]);relative+=n+"/";Fd next(::openat(dir.n,n.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));if(next.n<0)throw errno;dir=std::move(next);}
         auto leaf=resolve_name(dir.n,parts.back());relative+=leaf;return {std::move(dir),std::move(leaf),it->second.writable,it->first,it->second.generation,std::move(relative)};
@@ -82,10 +89,9 @@ struct DeviceIo::Impl {
         DIR *raw=::fdopendir(copy.n);if(!raw)throw std::runtime_error("Disc directory scan failed");copy.n=-1;
         std::unique_ptr<DIR,int(*)(DIR*)> listing(raw,::closedir);std::vector<std::string> names;
         for(;;){errno=0;auto *e=::readdir(raw);if(!e){if(errno)throw std::runtime_error("Disc directory scan failed");break;}std::string n=e->d_name;if(n=="."||n=="..")continue;if(names.size()>=100000)throw std::runtime_error("Disc directory entry limit");names.push_back(std::move(n));}
-        std::sort(names.begin(),names.end());std::set<std::string> visible_names;
-        for(auto &name:names){struct stat st{};if(::fstatat(dir,name.c_str(),&st,AT_SYMLINK_NOFOLLOW)<0)throw std::runtime_error("Disc entry stat failed");
+        std::sort(names.begin(),names.end());
+        for(auto &name:names){if(prefix.empty()&&layout.original_sectors&&lower(name)==layout_name){if(name!=layout_name)throw std::runtime_error("Reserved disc metadata name collision");continue;}struct stat st{};if(::fstatat(dir,name.c_str(),&st,AT_SYMLINK_NOFOLLOW)<0)throw std::runtime_error("Disc entry stat failed");
             if(!S_ISDIR(st.st_mode)&&!S_ISREG(st.st_mode))continue;
-            if(!visible_names.insert(upper(name)).second)throw std::runtime_error("Ambiguous synthetic UMD directory name");
             if(name.find_first_of(":\\")!=name.npos||prefix.size()+name.size()>1000)throw std::runtime_error("Invalid disc tree path");
             auto path=prefix+name;
             if(S_ISDIR(st.st_mode)){Fd sub(::openat(dir,name.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));if(sub.n<0)throw std::runtime_error("Disc directory open failed");index_disc(layout,sub.n,path+"/",next,depth+1);continue;}
@@ -94,6 +100,29 @@ struct DeviceIo::Impl {
             if(next+sectors>0x100000000ull)throw std::runtime_error("Disc sector address limit");
             const auto lbn=static_cast<std::uint32_t>(next);layout.by_path.emplace(path,lbn);layout.extents.emplace(lbn,Extent{std::move(path),size,sectors*sector_size,st.st_dev,st.st_ino});next+=sectors;
         }
+    }
+    // Optional host-generated ISO extent manifest. Every named file must match
+    // the indexed tree exactly; unsupported overlapping extents are rejected.
+    static void apply_original_layout(DiscLayout &layout,int fd){
+        struct stat st{};if(::fstat(fd,&st)<0||!S_ISREG(st.st_mode)||st.st_size<0||st.st_size>16*1024*1024)throw std::runtime_error("Invalid ISO layout manifest");
+        std::string text(static_cast<std::size_t>(st.st_size),'\0');std::size_t done=0;
+        while(done<text.size()){auto n=::read(fd,text.data()+done,text.size()-done);if(n<0&&errno==EINTR)continue;if(n<=0)throw std::runtime_error("Truncated ISO layout manifest");done+=static_cast<std::size_t>(n);}
+        std::istringstream stream(text);std::string line;
+        if(!std::getline(stream,line)||line!="NATIVEMAKER_ISO_EXTENTS_V1")throw std::runtime_error("Unknown ISO layout manifest format");
+        DiscLayout original;original.original_sectors=true;
+        auto number=[](std::string_view x){std::uint32_t v{};auto [end,err]=std::from_chars(x.data(),x.data()+x.size(),v);if(x.empty()||err!=std::errc{}||end!=x.data()+x.size())throw std::runtime_error("Invalid ISO layout number");return v;};
+        while(std::getline(stream,line)){
+            auto a=line.find('\t'),b=a==line.npos?a:line.find('\t',a+1);
+            if(a==line.npos||b==line.npos||line.find('\t',b+1)!=line.npos)throw std::runtime_error("Invalid ISO layout record");
+            auto lbn=number(std::string_view(line).substr(0,a)),size=number(std::string_view(line).substr(a+1,b-a-1));auto path=line.substr(b+1);
+            auto old=layout.by_path.find(path);if(old==layout.by_path.end())throw std::runtime_error("ISO layout path not in tree");
+            auto extent=layout.extents.at(old->second);if(size!=extent.length)throw std::runtime_error("ISO layout file size mismatch");
+            extent.padded=(std::uint64_t(size)+sector_size-1)/sector_size*sector_size;
+            if(std::uint64_t(lbn)+extent.padded/sector_size>0x100000000ull||!original.by_path.emplace(path,lbn).second||!original.extents.emplace(lbn,std::move(extent)).second)throw std::runtime_error("Duplicate or out-of-range ISO layout extent");
+        }
+        if(original.by_path.size()!=layout.by_path.size())throw std::runtime_error("Incomplete ISO layout manifest");
+        std::uint64_t end=0;for(const auto &[lbn,extent]:original.extents){if(lbn<end)throw std::runtime_error("Overlapping ISO layout extents unsupported");end=std::uint64_t(lbn)+extent.padded/sector_size;}
+        layout=std::move(original);
     }
     // A strict supported subset of PSP raw paths: hexadecimal LBN and byte length.
     static std::optional<std::pair<std::uint32_t,std::uint32_t>> raw_path(std::string_view rest){
@@ -127,7 +156,13 @@ void DeviceIo::mount(std::string device,const std::filesystem::path &root,bool w
 }
 void DeviceIo::mount_disc_tree(std::string device,const std::filesystem::path &root){
     device=lower(device);mount(device,root,false);auto &m=impl_->mounts.at(device);
-    try{auto layout=std::make_shared<Impl::DiscLayout>();std::uint64_t next=0x100;Impl::index_disc(*layout,m.fd.n,"",next,0);m.layout=std::move(layout);}
+    try{auto layout=std::make_shared<Impl::DiscLayout>();
+        Fd manifest(::openat(m.fd.n,layout_name.data(),O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC));
+        if(manifest.n<0&&errno!=ENOENT)throw std::runtime_error("Cannot open ISO layout manifest");
+        layout->original_sectors=manifest.n>=0;
+        std::uint64_t next=0x100;Impl::index_disc(*layout,m.fd.n,"",next,0);
+        if(manifest.n>=0)Impl::apply_original_layout(*layout,manifest.n);
+        m.layout=std::move(layout);}
     catch(...){impl_->mounts.erase(device);throw;}
 }
 void DeviceIo::set_available(std::string_view device,bool available){auto i=impl_->mounts.find(lower(device));if(i==impl_->mounts.end())throw std::invalid_argument("Unknown mount");if(i->second.available!=available){if(!available)++i->second.generation;i->second.available=available;}}
@@ -154,7 +189,15 @@ std::uint32_t DeviceIo::open_at(std::uint32_t id,std::string_view path,std::uint
     }catch(int e){return e==ENODEV?nodev:error(e);}
 }
 std::optional<std::vector<std::uint8_t>> DeviceIo::read_file(std::string_view path,std::size_t limit){
-    try{auto p=impl_->resolve(path);Fd fd(::openat(p.dir.n,p.leaf.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC));
+    try{auto colon=path.find(':');if(colon!=path.npos&&lower(path.substr(colon+1)).starts_with("/sce_lbn")){
+        auto id=impl_->allocate_fd();if(id==64||impl_->open_raw(id,path,1)!=id)return {};
+        struct Guard{DeviceIo &io;std::uint32_t id;~Guard(){io.close(id);}} guard{*this,id};
+        const auto &file=impl_->files.at(id);const auto &v=*file.raw;if(v.length>limit)return {};
+        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(v.length),0);
+        const auto count=v.base<v.file_length?std::min(v.length,v.file_length-v.base):0;
+        std::size_t done=0;while(done<count){auto n=::pread(file.fd.n,bytes.data()+done,static_cast<std::size_t>(count-done),static_cast<off_t>(v.base+done));if(n<0&&errno==EINTR)continue;if(n<=0)return {};done+=static_cast<std::size_t>(n);}return bytes;
+        }
+        auto p=impl_->resolve(path);Fd fd(::openat(p.dir.n,p.leaf.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK));
         struct stat st{};if(fd.n<0||::fstat(fd.n,&st)<0||!S_ISREG(st.st_mode)||st.st_size<0||std::uint64_t(st.st_size)>limit)return {};
         std::vector<std::uint8_t> bytes(static_cast<std::size_t>(st.st_size));std::size_t done=0;
         while(done<bytes.size()){auto n=::read(fd.n,bytes.data()+done,bytes.size()-done);if(n<0&&errno==EINTR)continue;if(n<=0)return {};done+=static_cast<std::size_t>(n);}
@@ -209,8 +252,17 @@ std::uint32_t DeviceIo::dopen(std::string_view path){
         std::unique_ptr<DIR,int(*)(DIR*)> dir(raw,::closedir);Impl::Directory listing{{},0,p.writable,p.device,p.generation};
         for(;;){errno=0;auto *entry=::readdir(dir.get());if(!entry){if(errno)return error(errno);break;}std::string n(entry->d_name);if(n=="."||n=="..")continue;
             struct stat st{};if(::fstatat(::dirfd(dir.get()),n.c_str(),&st,AT_SYMLINK_NOFOLLOW)<0)return error(errno);if(!S_ISDIR(st.st_mode)&&!S_ISREG(st.st_mode))continue;std::optional<std::uint32_t> lbn;auto &layout=impl_->mounts.at(p.device).layout;
+            if(layout&&layout->original_sectors&&p.relative.empty()&&n==layout_name)continue;
             if(layout){if(S_ISDIR(st.st_mode))lbn=0;else {auto key=p.relative.empty()?n:p.relative+"/"+n;auto at=layout->by_path.find(key);if(at==layout->by_path.end())return ioerr;auto &e=layout->extents.at(at->second);if(st.st_size<0||std::uint64_t(st.st_size)!=e.length||st.st_dev!=e.dev||st.st_ino!=e.ino)return ioerr;lbn=at->second;}}
-            listing.entries.push_back({layout?upper(n):std::move(n),st,lbn});}
+            listing.entries.push_back({std::move(n),st,lbn});}
+        // Keep legacy uppercase UMD display names only for unique folded names.
+        // Colliding names must retain their exact spelling so every listed entry
+        // can be reopened and maps to its own synthetic extent.
+        if(impl_->mounts.at(p.device).layout){
+            std::map<std::string,std::size_t> folded_counts;
+            for(const auto &entry:listing.entries)++folded_counts[upper(entry.name)];
+            for(auto &entry:listing.entries){auto folded=upper(entry.name);if(folded_counts.at(folded)==1)entry.name=std::move(folded);}
+        }
         std::sort(listing.entries.begin(),listing.entries.end(),[](auto &a,auto &b){return a.name<b.name;});
         auto id=impl_->uids->allocate();if(!id)return 0x80010018;impl_->dirs.emplace(id,std::move(listing));return id;
     }catch(int e){return error(e);}
@@ -222,22 +274,98 @@ void date(psprecomp::GuestMemory &m,std::uint32_t p,std::time_t seconds){
     for(unsigned i=0;i<6;++i)m.store16(p+i*2,static_cast<std::uint16_t>(values[i]));
     m.store32(p+12,0);
 }
+// SceIoStat: only the public fields and, on UMD, the first private
+// word are written. The remaining caller-owned words stay untouched.
+void write_stat(psprecomp::GuestMemory&m,std::uint32_t p,const struct stat&st,bool writable,std::optional<std::uint32_t> lbn,std::optional<std::uint64_t> size={}){
+    const bool directory=S_ISDIR(st.st_mode);const auto perm=writable?0777u:0555u;
+    m.store32(p,(directory?0x1000u:0x2000u)|perm);m.store32(p+4,(directory?0x10u:0x20u)|((writable||lbn.has_value())?0u:1u));
+    const auto n=size.value_or(directory?0ull:static_cast<std::uint64_t>(st.st_size));m.store32(p+8,std::uint32_t(n));m.store32(p+12,std::uint32_t(n>>32));
+    date(m,p+16,st.st_ctime);date(m,p+32,st.st_atime);date(m,p+48,st.st_mtime);
+    if(lbn)m.store32(p+64,*lbn);
+}
+}
+std::uint32_t DeviceIo::getstat(psprecomp::GuestMemory&m,std::string_view path,std::uint32_t out){
+    if(!out||(out&3)||std::uint64_t(out)+88>0x100000000ull||!m.contains(out,88))return badptr;
+    try{
+        const auto colon=path.find(':');if(colon==path.npos)return nodev;
+        auto device=lower(path.substr(0,colon));auto mount=impl_->mounts.find(device);
+        if(mount==impl_->mounts.end()||!mount->second.available)return nodev;
+        auto &layout=mount->second.layout;std::optional<std::uint32_t> lbn;std::optional<std::uint64_t> raw_size;const Impl::Extent* extent=nullptr;
+        std::string named(path);const auto rest=lower(path.substr(colon+1));
+        if(rest.starts_with("/sce_lbn")){
+            if(!layout)return noent;
+            auto range=Impl::raw_path(rest);if(!range)return invalid;
+            const auto [start,length]=*range;auto it=layout->extents.upper_bound(start);if(it==layout->extents.begin())return noent;--it;
+            extent=&it->second;const auto offset=std::uint64_t(start-it->first)*Impl::sector_size;
+            if(offset>=extent->padded||length>extent->padded-offset)return invalid;
+            named=device+":/"+extent->path;lbn=start;raw_size=length;
+        }
+        auto p=impl_->resolve(named,true);if(p.relative.empty())return invalid;
+        struct stat st{};if(::fstatat(p.dir.n,p.leaf.c_str(),&st,AT_SYMLINK_NOFOLLOW)<0)return error(errno);
+        if(!S_ISDIR(st.st_mode)&&!S_ISREG(st.st_mode))return denied;
+        if(S_ISREG(st.st_mode)&&st.st_size<0)return ioerr;
+        if(layout){
+            if(S_ISDIR(st.st_mode)){if(extent)return ioerr;lbn=0;}
+            else {auto at=layout->by_path.find(p.relative);if(at==layout->by_path.end())return ioerr;auto &e=layout->extents.at(at->second);
+                if((extent&&extent!=&e)||std::uint64_t(st.st_size)!=e.length||st.st_dev!=e.dev||st.st_ino!=e.ino)return ioerr;
+                if(!lbn)lbn=at->second;
+            }
+        }
+        write_stat(m,out,st,p.writable&&((st.st_mode&0222)!=0),lbn,raw_size);return 0;
+    }catch(int e){return error(e);}
 }
 std::uint32_t DeviceIo::dread(psprecomp::GuestMemory &m,std::uint32_t id,std::uint32_t p){
     auto i=impl_->dirs.find(id);if(i==impl_->dirs.end())return 0x80020323u;if(!p||(p&3)||!m.contains(p,352))return badptr;
     auto &d=i->second;if(!impl_->accessible(d.device,d.generation))return nodev;if(d.next==d.entries.size()){m.store8(p+88,0);return 0;}
-    auto &e=d.entries[d.next];auto &st=e.meta;bool directory=S_ISDIR(st.st_mode);std::uint32_t perm=d.writable?0777u:0555u;
-    m.store32(p,(directory?0x1000u:0x2000u)|perm);m.store32(p+4,(directory?0x10u:0x20u)|((d.writable||e.lbn.has_value())?0u:1u));
-    auto n=directory?0ull:static_cast<std::uint64_t>(st.st_size);m.store32(p+8,std::uint32_t(n));m.store32(p+12,std::uint32_t(n>>32));
-    // Portable host stat provides change, access and modification time, not a true PSP creation timestamp.
-    date(m,p+16,st.st_ctime);date(m,p+32,st.st_atime);date(m,p+48,st.st_mtime);
-    // Only explicit synthetic disc mounts provide a logical block number. Preserve remaining private fields.
-    if(e.lbn)m.store32(p+64,*e.lbn);
+    auto &e=d.entries[d.next];write_stat(m,p,e.meta,d.writable,e.lbn);
     m.zero(p+88,256);for(std::size_t j=0;j<std::min<std::size_t>(255,e.name.size());++j)m.store8(p+88+static_cast<std::uint32_t>(j),static_cast<std::uint8_t>(e.name[j]));
     ++d.next;return 1;
 }
 std::uint32_t DeviceIo::dclose(std::uint32_t id){return impl_->dirs.erase(id)?0:0x80020323u;}
 std::uint32_t DeviceIo::mkdir(std::string_view path,std::uint32_t mode){try{auto p=impl_->resolve(path);if(!p.writable)return readonly;return ::mkdirat(p.dir.n,p.leaf.c_str(),mode&0777u)==0?0:error(errno);}catch(int e){return e==ENODEV?nodev:error(e);}}
+// Directory and file removal use the same descriptor-relative, no-follow
+// resolution as open/stat. Never recursively delete a directory or follow links.
+std::uint32_t DeviceIo::remove(std::string_view path){
+    try{auto p=impl_->resolve(path);if(!p.writable)return readonly;
+        struct stat st{};if(::fstatat(p.dir.n,p.leaf.c_str(),&st,AT_SYMLINK_NOFOLLOW)<0)return error(errno);
+        if(S_ISDIR(st.st_mode))return error(EISDIR);if(!S_ISREG(st.st_mode))return denied;
+        return ::unlinkat(p.dir.n,p.leaf.c_str(),0)==0?0:error(errno);
+    }catch(int e){return error(e);}
+}
+std::uint32_t DeviceIo::rmdir(std::string_view path){
+    try{auto p=impl_->resolve(path);if(!p.writable)return readonly;
+        struct stat st{};if(::fstatat(p.dir.n,p.leaf.c_str(),&st,AT_SYMLINK_NOFOLLOW)<0)return error(errno);
+        if(S_ISLNK(st.st_mode))return denied;if(!S_ISDIR(st.st_mode))return error(ENOTDIR);
+        return ::unlinkat(p.dir.n,p.leaf.c_str(),AT_REMOVEDIR)==0?0:error(errno);
+    }catch(int e){return error(e);}
+}
+std::uint32_t DeviceIo::rename(std::string_view from,std::string_view to){
+    if(from.find_first_of("*?")!=from.npos||to.find_first_of("*?")!=to.npos)return invalid;
+    try{
+        auto a=impl_->resolve(from);if(!a.writable)return readonly;
+        struct stat source{};if(::fstatat(a.dir.n,a.leaf.c_str(),&source,AT_SYMLINK_NOFOLLOW)<0)return error(errno);
+        if(!S_ISREG(source.st_mode)&&!S_ISDIR(source.st_mode))return denied;
+        // PSP rename is a rename within the original directory. A bare leaf
+        // denotes that directory; require explicitly named paths to agree.
+        std::string target(to);
+        if(to.find(':')==to.npos){
+            if(to.empty()||to.find_first_of("/\\")!=to.npos||to=="."||to=="..")return invalid;
+            target=std::string(from.substr(0,from.find_last_of('/')+1))+target;
+        }
+        auto b=impl_->resolve(target);if(a.device!=b.device)return error(EXDEV);if(!b.writable)return readonly;
+        struct stat da{},db{};if(::fstat(a.dir.n,&da)<0||::fstat(b.dir.n,&db)<0)return error(errno);
+        if(da.st_dev!=db.st_dev||da.st_ino!=db.st_ino)return invalid;
+        struct stat dest{};if(::fstatat(b.dir.n,b.leaf.c_str(),&dest,AT_SYMLINK_NOFOLLOW)==0)return S_ISLNK(dest.st_mode)?denied:error(EEXIST);
+        if(errno!=ENOENT)return error(errno);
+#if defined(__linux__) && defined(SYS_renameat2)
+        // Atomic no-overwrite: even a host-side race cannot overwrite an existing entry.
+        return ::syscall(SYS_renameat2,a.dir.n,a.leaf.c_str(),b.dir.n,b.leaf.c_str(),RENAME_NOREPLACE)==0?0:error(errno);
+#else
+        // Do not replace a destination on hosts lacking an atomic no-replace primitive.
+        return 0x80000004u;
+#endif
+    }catch(int e){return error(e);}
+}
 std::uint32_t DeviceIo::devctl(psprecomp::GuestMemory &m,std::string_view device,std::uint32_t command,std::uint32_t in,std::uint32_t in_size,std::uint32_t out,std::uint32_t out_size){
     constexpr std::uint32_t bad_params=0x80220081u,unsupported=0x80000004u;
     auto name=lower(device);
@@ -281,7 +409,11 @@ std::shared_ptr<DeviceIo> install_device_io(psprecomp::Runtime &rt){
     // 64-bit offset occupies aligned argument words 2 and 3; whence is word 4.
     add(0x27EB27B8u,[io](auto &r,auto &c){auto whence=r.guest_arg(c,4);auto v=whence?io->seek(c.gpr[4],std::bit_cast<std::int64_t>(std::uint64_t(c.gpr[6])|(std::uint64_t(c.gpr[7])<<32)),*whence):wide_error(badptr);c.set_gpr(2,std::uint32_t(v));c.set_gpr(3,std::uint32_t(v>>32));});
     add(0x68963324u,[io](auto &,auto &c){auto v=io->seek(c.gpr[4],std::bit_cast<std::int32_t>(c.gpr[5]),c.gpr[6]);c.set_gpr(2,std::uint32_t(v));});
+    add(0xACE946E8u,[io](auto &r,auto &c){auto path=guest_path(r.memory(),c.gpr[4]);c.set_gpr(2,path?io->getstat(r.memory(),*path,c.gpr[5]):badptr);});
     add(0x06A70004u,[io](auto &r,auto &c){auto path=guest_path(r.memory(),c.gpr[4]);c.set_gpr(2,path?io->mkdir(*path,c.gpr[5]):badptr);});
+    add(0x779103A0u,[io](auto&r,auto&c){auto a=guest_path(r.memory(),c.gpr[4]),b=guest_path(r.memory(),c.gpr[5]);c.set_gpr(2,a&&b?io->rename(*a,*b):badptr);});
+    add(0xF27A9C51u,[io](auto&r,auto&c){auto path=guest_path(r.memory(),c.gpr[4]);c.set_gpr(2,path?io->remove(*path):badptr);});
+    add(0x1117C65Fu,[io](auto&r,auto&c){auto path=guest_path(r.memory(),c.gpr[4]);c.set_gpr(2,path?io->rmdir(*path):badptr);});
     add(0xB29DDF9Cu,[io](auto &r,auto &c){auto path=guest_path(r.memory(),c.gpr[4]);c.set_gpr(2,path?io->dopen(*path):badptr);});
     add(0xE3EB004Cu,[io](auto &r,auto &c){c.set_gpr(2,io->dread(r.memory(),c.gpr[4],c.gpr[5]));});
     add(0xEB092469u,[io](auto &,auto &c){c.set_gpr(2,io->dclose(c.gpr[4]));});

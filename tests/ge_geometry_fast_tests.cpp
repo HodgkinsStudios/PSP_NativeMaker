@@ -24,7 +24,7 @@ void vertex(GuestMemory&m,unsigned a,unsigned color,float x,float y,float z){m.s
 std::string render(SoftwareGe&ge,GuestMemory&m,GeRegisters&r,unsigned prim,unsigned count){try{ge.draw(m,r,prim,count);return {};}catch(const std::exception&e){return e.what();}}
 }
 int main(){try{
-    GuestMemory a,b;SoftwareGe fast(true,true,true,true,true,false,true),oracle(true,true,true,true,true,false,false);std::mt19937 rng(94);unsigned cases=0,observed_cases=0;std::uint64_t observed_events=0;
+    GuestMemory a,b;SoftwareGe fast(true,true,true,true,true,false,true),oracle(true,true,true,true,true,false,false,false);std::mt19937 rng(94);unsigned cases=0,observed_cases=0;std::uint64_t observed_events=0;
     std::vector<Event> ea,eb;ea.reserve(100000);eb.reserve(100000);
     for(unsigned trial=0;trial<480;++trial){
         const unsigned mode=trial%5,idx=(trial/5)%3,count=12,prim=3+(trial/15)%3;

@@ -659,6 +659,34 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
             << "      ctx.write_vfpu_vector_with_destination_prefix(vfpu_d, " << destination << "u, " << length << "u); }\n";
         break;
     }
+    case psprecomp::OpcodeKind::Vcrs:
+    case psprecomp::OpcodeKind::Vdet: {
+        const std::uint32_t length = 1u + ((d.word >> 7u) & 1u) + (((d.word >> 15u) & 1u) << 1u);
+        const std::uint32_t destination = d.word & 127u;
+        const std::uint32_t source = (d.word >> 8u) & 127u;
+        const std::uint32_t target = (d.word >> 16u) & 127u;
+        const bool determinant = d.kind == psprecomp::OpcodeKind::Vdet;
+        // VCRS computes the cyclic products (not the full cross product).
+        // VDET swaps the target's first two components. Other prefix fields remain active.
+        out << "    { float s[4]{}, t[4]{}, v[4]{};\n"
+            << "      ctx.read_vfpu_vector(s, " << source << "u, " << length << "u);\n"
+            << "      ctx.read_vfpu_vector(t, " << target << "u, " << length << "u);\n";
+        if (determinant) {
+            out << "      ctx.vfpu_ctrl[1] = (ctx.vfpu_ctrl[1] & ~15u) | 1u;\n"
+                << "      ctx.apply_vfpu_source_prefix(s, 4u, 0u);\n"
+                << "      ctx.apply_vfpu_source_prefix(t, 4u, 1u);\n"
+                << "      v[0] = s[0]*t[0] - s[1]*t[1] + s[2]*t[2] + s[3]*t[3];\n";
+        } else {
+            out << "      ctx.vfpu_ctrl[0] = (ctx.vfpu_ctrl[0] & ~63u) | 9u;\n"
+                << "      ctx.vfpu_ctrl[1] = (ctx.vfpu_ctrl[1] & ~63u) | 18u;\n"
+                << "      ctx.apply_vfpu_source_prefix(s, " << length << "u, 0u);\n"
+                << "      ctx.apply_vfpu_source_prefix(t, " << length << "u, 1u);\n"
+                << "      for (unsigned i=0; i<" << length << "u; ++i) v[i] = s[i]*t[i];\n";
+        }
+        out << "      ctx.write_vfpu_vector_with_destination_prefix(v, " << destination << "u, "
+            << (determinant ? 1u : length) << "u); }\n";
+        break;
+    }
     case psprecomp::OpcodeKind::Vdot: {
         const std::uint32_t size_code = ((d.word >> 7u) & 1u) | (((d.word >> 15u) & 1u) << 1u);
         const std::uint32_t length = size_code + 1u;

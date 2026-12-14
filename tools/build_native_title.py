@@ -179,11 +179,11 @@ def main():
         run([a.aot_cxx,'-std=c++20',unit_levels[unit.stem],'-DNDEBUG','-I',SOURCE/'include','-I',gen,'-c',unit,'-o',dest])
         objects.append(dest)
     host = obj/'boot_probe.o'
-    run([a.host_cxx,'-std=c++20','-O3','-DNDEBUG','-DPSP_NATIVEMAKER_POSIX_IO=1',
+    run([a.host_cxx,'-pthread','-std=c++20','-O3','-DNDEBUG','-DPSP_NATIVEMAKER_POSIX_IO=1',
          '-DPSP_NATIVEMAKER_BOOT_NAMESPACE=psprecomp::module_'+a.module_id,
          '-I',SOURCE/'include','-c',SOURCE/'tools/boot_probe.cpp','-o',host])
     temporary = out/'native_title.tmp'
-    run([a.host_cxx,'-O3','-DNDEBUG',host,*objects,runtime,core,'-o',temporary])
+    run([a.host_cxx,'-pthread','-O3','-DNDEBUG',host,*objects,runtime,core,'-o',temporary])
     if digest(image) != source_hash:
         raise RuntimeError('image changed during build; do not use this output')
     executable = out/'native_title'
@@ -192,10 +192,10 @@ def main():
     if a.x11:
         window_obj = obj/'window_probe.o'
         window_exe = out/'native_title_window'
-        run([a.host_cxx,'-std=c++20','-O3','-DNDEBUG','-DPSP_NATIVEMAKER_POSIX_IO=1',
+        run([a.host_cxx,'-pthread','-std=c++20','-O3','-DNDEBUG','-DPSP_NATIVEMAKER_POSIX_IO=1',
              '-DPSP_NATIVEMAKER_BOOT_NAMESPACE=psprecomp::module_'+a.module_id,
              '-I',SOURCE/'include','-c',SOURCE/'tools/window_probe.cpp','-o',window_obj])
-        run([a.host_cxx,'-O3','-DNDEBUG',window_obj,*objects,runtime,core,'-lX11','-o',window_exe])
+        run([a.host_cxx,'-pthread','-O3','-DNDEBUG',window_obj,*objects,runtime,core,'-lX11','-o',window_exe])
         extra_artifacts.append(window_exe)
     manifest = {'format':'psp-nativemaker-experimental-build-v1', 'source_image_sha256':source_hash,
                 'module_id':a.module_id,'load_base':hex(a.load_base),'unit_span':a.unit_span,

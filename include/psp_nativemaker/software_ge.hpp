@@ -8,7 +8,7 @@ namespace psp_nativemaker {
 class SoftwareGe final:public GeBackend {
 public:
     // Diagnostic oracle: false retains the full polygon clip path.
-    explicit SoftwareGe(bool fast_inside_triangles=true, bool cache_inside_projection=true, bool draw_scratch=true, bool direct_edram=true, bool direct_texture=true, bool early_depth=false, bool fast_geometry=true) noexcept;
+    explicit SoftwareGe(bool fast_inside_triangles=true, bool cache_inside_projection=true, bool draw_scratch=true, bool direct_edram=true, bool direct_texture=true, bool early_depth=false, bool fast_geometry=true, bool fast_raster=true) noexcept;
     // Explicit opt-in; the default threshold avoids tiny GPU submissions.
     void enable_gl_compute(std::uint64_t minimum_work=16384,bool batching=false,bool resident=false,bool multistate=false,bool hardware=false,bool canonical=false,bool canonical_adaptive=false,bool canonical_ram_clut=false);
     bool wants_batching()const noexcept override{return gl_batch_enabled_||gl_canonical_enabled_;}
@@ -43,6 +43,7 @@ private:
     bool direct_texture_;
     bool early_depth_;
     bool fast_geometry_;
+    bool fast_raster_;
     std::shared_ptr<GlComputeRaster> gl_;
     std::unique_ptr<GlEdramDrawSession> canonical_session_;
     bool gl_canonical_enabled_=false,gl_canonical_adaptive_=false,gl_canonical_ram_clut_=false;

@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <chrono>
 #include <sstream>
+#include <map>
 #ifdef PSP_NATIVEMAKER_POSIX_IO
 #include <sys/statvfs.h>
 #endif
@@ -42,6 +43,43 @@ int main(){try{
     c.set_gpr(4,fd);c.set_gpr(6,0xfffffffe);c.set_gpr(7,0xffffffff);c.set_gpr(29,sp);m.store32(sp+16,2);a.invoke_import("IoFileMgrForUser",0x27EB27B8,c);check(c.gpr[2]==4&&c.gpr[3]==0,"signed 64-bit o32 seek");check(io->read(m,fd,buf,9)==2&&m.load8(buf)=='e'&&m.load8(buf+1)=='f'&&io->read(m,fd,buf,1)==0,"short read and EOF");
     check(io->write(m,fd,buf,1)==0x80010009,"read handle write denied");check(io->close(fd)==0&&io->close(fd)==0x80010009,"close lifetime");check(io->open(filename,2,0)==0x8001001e,"read-only mount");check(io->open("disc0:/../private",1,0)==0x8001000d,"parent traversal denied");check(io->open("disc0:/link",1,0)==0x8001000d,"file symlink denied");check(io->open("disc0:/escape/private",1,0)>=0x80000000,"directory symlink denied");check(io->open("host0:/private",1,0)==0x80010013,"unknown device");
     check(io->mkdir("ms0:/SaveData",0777)==0&&io->mkdir("ms0:/savedata",0777)==0x80010011,"mkdir casefold");auto out=io->open("ms0:/savedata/out",0x603,0666);check(out<0x80000000,"create writable file");check(io->write(m,out,buf,2)==2&&io->seek(out,0,0)==0&&io->read(m,out,buf+8,2)==2&&m.load8(buf+8)=='e',"read write roundtrip");check(io->seek(out,0x100000005ll,0)==0x100000005ull,"large offset");check(io->close(out)==0,"close output");check(io->open("ms0:/savedata/out",0xa02,0666)==0x80010011,"exclusive create");out=io->open("ms0:/savedata/out",0x102,0666);check(out<0x80000000&&io->seek(out,0,0)==0&&io->write(m,out,buf,2)==2&&io->close(out)==0&&fs::file_size(root/"Save"/"SaveData"/"out")==4,"append despite seek");check(!a.has_hle("IoFileMgrForUser",0x89AA9906),"async not stubbed");
+    // Real mount-confined filesystem mutation, never an overwrite or recursive deletion.
+    check(io->mkdir("ms0:/mutation",0777)==0,"mutation directory");
+    std::ofstream(root/"Save"/"mutation"/"first")<<"first";
+    std::ofstream(root/"Save"/"mutation"/"other")<<"other";
+    fs::create_symlink(root/"private",root/"Save"/"mutation"/"link");
+    fs::create_directory_symlink(root,root/"Save"/"escape");
+    check(io->rename("ms0:/mutation/first","other")==0x80010011,"rename no overwrite");
+    check(io->rename("ms0:/mutation/first","first")==0x80010011,"rename same name");
+    check(io->rename("ms0:/mutation/first","ms0:/mutation/o?her")==0x80010016,"rename wildcards rejected");
+    check(io->rename("ms0:/mutation/first","disc0:/new")==0x80020322,"rename across devices rejected");
+    check(io->rename("ms0:/mutation/first","ms0:/savedata/new")==0x80010016,"rename different parent rejected");
+    check(io->rename("ms0:/mutation/link","renamed")==0x8001000d&&io->remove("ms0:/mutation/link")==0x8001000d,"symlink mutation rejected");
+    check(io->remove("ms0:/escape/private")>=0x80000000&&fs::exists(root/"private"),"parent symlink stays confined");
+    check(io->remove("disc0:/PSP_GAME/Data.BIN")==0x8001001e,"disc removal rejected");
+    check(io->rmdir("ms0:/mutation")==0x8001005a&&io->remove("ms0:/mutation")==0x80010015,"nonempty dir preserved");
+    const auto path_arg=[&](unsigned address,std::string_view value){for(unsigned i=0;i<value.size();++i)m.store8(address+i,value[i]);m.store8(address+value.size(),0);};
+    path_arg(path,"ms0:/MUTATION/FIRST");path_arg(path+512,"ms0:/mutation/new");c.set_gpr(4,path);c.set_gpr(5,path+512);a.invoke_import("IoFileMgrForUser",0x779103A0,c);
+#ifdef __linux__
+    check(c.gpr[2]==0&&!fs::exists(root/"Save"/"mutation"/"first"),"rename HLE moves actual file");
+    {std::ifstream moved(root/"Save"/"mutation"/"new");std::string data;moved>>data;check(data=="first","renamed bytes preserved");}
+    path_arg(path,"ms0:/mutation/new");c.set_gpr(4,path);a.invoke_import("IoFileMgrForUser",0xF27A9C51,c);check(c.gpr[2]==0&&!fs::exists(root/"Save"/"mutation"/"new"),"remove HLE deletes actual file");
+#endif
+    check(io->remove("ms0:/mutation/missing")==0x80010002&&io->rmdir("ms0:/mutation/other")==0x80010014,"mutation missing and wrong type");
+    check(io->mkdir("ms0:/empty",0777)==0,"empty directory");path_arg(path,"ms0:/empty");c.set_gpr(4,path);a.invoke_import("IoFileMgrForUser",0x1117C65F,c);check(c.gpr[2]==0&&!fs::exists(root/"Save"/"empty"),"rmdir HLE");
+    io->set_available("ms0",false);check(io->remove("ms0:/mutation/other")==0x80010013,"ejected mutation");io->set_available("ms0",true);
+    // SceIoStat must describe actual files and leave private words alone.
+    for(unsigned j=0;j<88;j+=4)m.store32(buf+j,0xdeadbeef);
+    check(io->getstat(m,"ms0:/savedata/OUT",buf)==0&&m.load32(buf)==(0x2000|0777)&&m.load32(buf+4)==0x20&&m.load32(buf+8)==4&&m.load32(buf+12)==0,"FAT file stat");
+    check(m.load16(buf+16)>=1970&&m.load16(buf+18)>=1&&m.load16(buf+18)<=12,"stat date layout");
+    for(unsigned j=64;j<88;j+=4)check(m.load32(buf+j)==0xdeadbeef,"FAT private fields preserved");
+    check(io->getstat(m,"ms0:/savedata",buf)==0&&m.load32(buf)==(0x1000|0777)&&m.load32(buf+4)==0x10&&m.load32(buf+8)==0,"directory stat");
+    fs::permissions(root/"Save"/"SaveData"/"out",fs::perms::owner_read,fs::perm_options::replace);
+    check(io->getstat(m,"ms0:/savedata/out",buf)==0&&m.load32(buf)==(0x2000|0555)&&m.load32(buf+4)==0x21,"read-only FAT stat");
+    m.store32(buf,0xdeadbeef);
+    check(io->getstat(m,"ms0:/missing",buf)==0x80010002&&io->getstat(m,"ms0:/",buf)==0x80010016&&io->getstat(m,"disc0:/link",buf)==0x8001000d&&io->getstat(m,"disc0:/../private",buf)==0x8001000d&&io->getstat(m,"ms0:/savedata",buf+1)==0x800200d3&&m.load32(buf)==0xdeadbeef,"stat error paths preserve output");
+    io->set_available("ms0",false);check(io->getstat(m,"ms0:/savedata",buf)==0x80010013&&m.load32(buf)==0xdeadbeef,"ejected stat");io->set_available("ms0",true);
+    for(unsigned j=0;j<=filename.size();++j)m.store8(path+j,filename.c_str()[j]);c.set_gpr(4,path);c.set_gpr(5,buf);a.invoke_import("IoFileMgrForUser",0xACE946E8,c);check(c.gpr[2]==0&&m.load32(buf+8)==6,"HLE stat ABI");
     // PSP descriptors and kernel object UIDs are separate namespaces.
     std::vector<std::uint32_t> fds;for(unsigned j=3;j<64;++j){auto x=io->open(filename,1,0);check(x==j,"bounded fd table");fds.push_back(x);}check(io->open(filename,1,0)==0x80010018,"fd exhaustion");for(auto x:fds)check(io->close(x)==0,"close fd table");
     auto dir=io->dopen("disc0:/PSP_GAME");check(dir>=0x100&&dir<0x80000000&&dir!=uid&&dir!=block,"directory UID");m.store32(buf+64,0xdeadbeef);m.store32(buf+344,0x12345678);check(io->dread(m,dir,0)==0x800200d3,"invalid dirent no advance");check(io->dread(m,dir,buf)==1&&m.read_c_string(buf+88)=="Data.BIN"&&m.load32(buf+8)==6&&m.load32(buf+64)==0xdeadbeef&&m.load32(buf+344)==0x12345678,"dirent layout and untouched private");check(io->dread(m,dir,buf)==0&&m.load8(buf+88)==0,"dir EOF");check(io->dclose(dir)==0&&io->dread(m,dir,buf)==0x80020323,"dir close");dir=io->dopen("disc0:/");check(io->dread(m,dir,buf)==1&&m.read_c_string(buf+88)=="PSP_GAME"&&io->dread(m,dir,buf)==0,"root listing excludes symlinks");check(io->dclose(dir)==0,"root close");
@@ -54,7 +92,38 @@ int main(){try{
     auto named=io->open("umdtest:/PSP_GAME/DATA.BIN",1,0);check(named<64&&io->read(m,named,buf,6)==6&&m.load8(buf)=='a'&&io->close(named)==0,"uppercase UMD lookup reads original host file");
     auto hinted=io->open("UMDTEST:/psp_game/data.bin",0x02000001,0);check(hinted<64&&io->read(m,hinted,buf,6)==6&&m.load8(buf)=='a'&&m.load8(buf+5)=='f'&&io->write(m,hinted,buf,1)==0x80010009&&io->close(hinted)==0,"scoped disc read hint transfers actual bytes");
     check(io->open("umdtest:/psp_game/data.bin",0x02000003,0)==0x80010016&&io->open("umdtest:/psp_game/data.bin",0x04000001,0)==0x80010016&&io->open("ms0:/savedata/out",0x02000001,0)==0x80010016&&io->open(filename,0x02000001,0)==0x80010016,"hint cannot broaden other access");
-    fs::create_directories(root/"Ambiguous");std::ofstream(root/"Ambiguous"/"file")<<"x";std::ofstream(root/"Ambiguous"/"FILE")<<"y";bool rejected=false;try{io->mount_disc_tree("ambig",root/"Ambiguous");}catch(const std::runtime_error&){rejected=true;}check(rejected&&io->dopen("ambig:/")==0x80010013,"reject ambiguous UMD names atomically");
+    // Case variants must remain independently accessible, even with different contents.
+    fs::create_directories(root/"Ambiguous"/"Folder");fs::create_directories(root/"Ambiguous"/"FOLDER");
+    std::ofstream(root/"Ambiguous"/"file")<<"x";std::ofstream(root/"Ambiguous"/"FILE")<<"y";
+    std::ofstream(root/"Ambiguous"/"Folder"/"child")<<"z";std::ofstream(root/"Ambiguous"/"FOLDER"/"child")<<"w";
+    io->mount_disc_tree("ambig",root/"Ambiguous");
+    dir=io->dopen("ambig:/");std::map<std::string,unsigned> variants;
+    while(io->dread(m,dir,buf)==1)variants.emplace(m.read_c_string(buf+88),m.load32(buf+64));
+    check(io->dclose(dir)==0&&variants.size()==4&&variants.contains("FILE")&&variants.contains("file")&&variants.contains("FOLDER")&&variants.contains("Folder"),"case variants retain exact listing names");
+    check(variants.at("FILE")!=variants.at("file"),"case variants have separate extents");
+    for(auto [name,byte]:std::array<std::pair<const char*,char>,4>{{{"FILE",'y'},{"file",'x'},{"FOLDER/child",'w'},{"Folder/child",'z'}}}){
+        auto f=io->open(std::string("ambig:/")+name,1,0);check(f<64&&io->read(m,f,buf,1)==1&&m.load8(buf)==byte&&io->close(f)==0,"exact case selects correct content");
+    }
+    check(io->open("ambig:/FiLe",1,0)==0x80010016&&io->dopen("ambig:/FoLdEr")==0x80010016,"ambiguous folded paths rejected");
+    for(auto [name,byte]:std::array<std::pair<const char*,char>,2>{{{"FILE",'y'},{"file",'x'}}}){
+        std::ostringstream raw_name;raw_name<<"ambig:/sce_lbn0x"<<std::hex<<variants.at(name)<<"_size0x1";
+        auto f=io->open(raw_name.str(),1,0);check(f<64&&io->read(m,f,buf,1)==1&&m.load8(buf)==byte&&io->close(f)==0,"case variant raw extent content");
+    }
+    fs::create_directories(root/"Mapped");std::ofstream(root/"Mapped"/"test.bin")<<"abc";std::ofstream(root/"Mapped"/"other.bin")<<"xyz";
+    auto manifest=root/"Mapped"/".nativemaker-iso-layout.tsv";
+    auto write_layout=[&](const char *data){std::ofstream(manifest)<<"NATIVEMAKER_ISO_EXTENTS_V1\n"<<data;};
+    write_layout("900\t3\ttest.bin\n500\t3\tother.bin\n");io->mount_disc_tree("mapped",root/"Mapped");
+    dir=io->dopen("mapped:/");check(io->dread(m,dir,buf)==1&&m.read_c_string(buf+88)=="OTHER.BIN"&&m.load32(buf+64)==500&&io->dread(m,dir,buf)==1&&m.read_c_string(buf+88)=="TEST.BIN"&&m.load32(buf+64)==900&&io->dread(m,dir,buf)==0&&io->dclose(dir)==0,"original LBNs and hidden metadata");
+    check(io->open("mapped:/.nativemaker-iso-layout.tsv",1,0)==0x80010002,"host layout metadata inaccessible");
+    for(unsigned j=64;j<88;j+=4)m.store32(buf+j,0xdeadbeef);
+    check(io->getstat(m,"mapped:/TEST.BIN",buf)==0&&m.load32(buf)==(0x2000|0555)&&m.load32(buf+4)==0x20&&m.load32(buf+8)==3&&m.load32(buf+64)==900&&m.load32(buf+68)==0xdeadbeef,"UMD stat original LBN and private fields");
+    check(io->getstat(m,"mapped:/sce_lbn0x384_size0x4",buf)==0&&m.load32(buf+8)==4&&m.load32(buf+64)==900,"raw extent stat");
+    check(io->getstat(m,"mapped:/.nativemaker-iso-layout.tsv",buf)==0x80010002&&io->getstat(m,"mapped:/sce_lbn0x384_size0x801",buf)==0x80010016&&m.load32(buf+8)==4,"stat metadata hiding and bounded raw ranges");
+    auto mapped=io->open("mapped:/sce_lbn0x384_size0x3",1,0);check(mapped<64&&io->read(m,mapped,buf,3)==3&&m.load8(buf)=='a'&&io->close(mapped)==0,"original raw LBN resolves actual file");
+    auto raw_module=io->read_file("mapped:/sce_lbn0x384_size0x4");check(raw_module&&*raw_module==std::vector<std::uint8_t>({'a','b','c',0})&&!io->read_file("mapped:/sce_lbn0x384_size0x4",3),"raw module source and bounded padding");
+    for(auto invalid_map:{"900\t3\ttest.bin\n","900\t4\ttest.bin\n500\t3\tother.bin\n","900\t3\ttest.bin\n900\t3\tother.bin\n","900\t3\t../private\n500\t3\tother.bin\n"}){
+        write_layout(invalid_map);bool rejected=false;try{io->mount_disc_tree("badmap",root/"Mapped");}catch(const std::runtime_error&){rejected=true;}check(rejected&&io->dopen("badmap:/")==0x80010013,"malformed layout rejected atomically");
+    }
     auto raw_path=[](unsigned sector,unsigned size){std::ostringstream s;s<<"umdtest:/sce_lbn0x"<<std::hex<<sector<<"_size0x"<<size;return s.str();};
     auto raw=io->open(raw_path(lbn+1,2048),1,0);check(raw<64,"interior sector open");check(io->read(m,raw,buf,4)==4&&m.load8(buf)==2048%251&&m.load8(buf+1)==2049%251&&m.load16(buf+2)==0,"file bytes and zero sector padding");check(io->seek(raw,-2,2)==2046&&io->read(m,raw,buf,4)==2&&m.load16(buf)==0&&io->read(m,raw,buf,1)==0,"bounded sector view EOF");check(io->seek(raw,-1,0)==0xffffffff80010016ull&&io->write(m,raw,buf,1)==0x80010009,"negative seek and raw write denied");check(io->close(raw)==0,"raw close");
     check(io->open(raw_path(lbn+1,2049),1,0)==0x80010016&&io->open(raw_path(lbn,1),2,0)==0x8001001e&&io->open("umdtest:/sce_lbn0x100_size0xZ",1,0)==0x80010016&&io->open("disc0:/sce_lbn100_size6",1,0)==0x80010002,"reject invalid/unmapped raw access");

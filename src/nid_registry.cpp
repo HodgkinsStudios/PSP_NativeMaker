@@ -68,6 +68,9 @@ NidRegistry::NidRegistry() {
     add("IoFileMgrForUser", 0x27EB27B8u, "sceIoLseek");
     add("IoFileMgrForUser", 0x68963324u, "sceIoLseek32");
     add("IoFileMgrForUser", 0xACE946E8u, "sceIoGetstat");
+    add("IoFileMgrForUser", 0x779103A0u, "sceIoRename");
+    add("IoFileMgrForUser", 0xF27A9C51u, "sceIoRemove");
+    add("IoFileMgrForUser", 0x1117C65Fu, "sceIoRmdir");
     add("IoFileMgrForUser", 0x54F5FB11u, "sceIoDevctl");
     add("IoFileMgrForUser", 0xB293727Fu, "sceIoChangeAsyncPriority");
     add("IoFileMgrForUser", 0x0FACAB19u, "sceIoWriteAsync");
@@ -186,6 +189,9 @@ NidRegistry::NidRegistry() {
     add("sceNetResolver", 0x224C5F44u, "sceNetResolverStartNtoA");
     add("sceNet", 0x39AF39A6u, "sceNetInit");
     add("sceNet", 0x281928A9u, "sceNetTerm");
+    add("sceWlanDrv", 0x0C622081u, "sceWlanGetEtherAddr");
+    add("sceWlanDrv", 0xD7763699u, "sceWlanGetSwitchState");
+    add("sceNet", 0xD27961C9u, "sceNetEtherStrton");
     add("sceNet", 0x89360950u, "sceNetEtherNtostr");
     add("sceNet", 0x0BF0A3AEu, "sceNetGetLocalEtherAddr");
     add("sceNetAdhoc", 0xE1D621D7u, "sceNetAdhocInit");
@@ -199,6 +205,9 @@ NidRegistry::NidRegistry() {
     add("UtilsForUser", 0x27CC57F0u, "sceKernelLibcTime");
     add("UtilsForUser", 0x71EC4271u, "sceKernelLibcGettimeofday");
     add("UtilsForUser", 0x37FB5C42u, "sceKernelGetGPI");
+    add("scePower", 0x04B7766Eu, "scePowerRegisterCallback");
+    add("scePower", 0xDFA8BAF8u, "scePowerUnregisterCallback");
+    add("scePower", 0xDB9D28DDu, "scePowerUnregitserCallback");
     add("UtilsForUser", 0x6AD345D7u, "sceKernelSetGPO");
     add("UtilsForUser", 0xBFA98062u, "sceKernelDcacheInvalidateRange");
     add("UtilsForUser", 0x79D1C3FAu, "sceKernelDcacheWritebackAll");
@@ -290,6 +299,9 @@ NidRegistry::NidRegistry() {
     add("sceMpeg", 0xB5F6DC87u, "sceMpegRingbufferAvailableSize");
     add("sceAtrac3plus", 0x61EB33F5u, "sceAtracReleaseAtracID");
     add("sceAtrac3plus", 0x7A20E7AFu, "sceAtracSetDataAndGetID");
+    add("sceAtrac3plus", 0x0E2A73ABu, "sceAtracSetData");
+    add("sceAtrac3plus", 0x31668BAAu, "sceAtracGetChannel");
+    add("sceAtrac3plus", 0xA554A158u, "sceAtracGetBitrate");
     add("sceAtrac3plus", 0x6A8C3CD5u, "sceAtracDecodeData");
     add("sceAtrac3plus", 0x9AE849A7u, "sceAtracGetRemainFrame");
     add("sceAtrac3plus", 0x5D268707u, "sceAtracGetStreamDataInfo");

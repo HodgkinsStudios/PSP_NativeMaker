@@ -122,7 +122,8 @@ endif()
 
 
 add_library(psp_nativemaker_runtime STATIC src/nativemaker/native_session.cpp src/nativemaker/host_api.cpp src/nativemaker/partition.cpp src/nativemaker/module_loader.cpp src/nativemaker/module_manager.cpp src/nativemaker/clock.cpp src/nativemaker/sync.cpp src/nativemaker/scheduler.cpp src/nativemaker/display.cpp src/nativemaker/controller.cpp src/nativemaker/ge.cpp src/nativemaker/software_ge.cpp src/nativemaker/gl_compute_raster.cpp src/nativemaker/ge_profile.cpp src/nativemaker/audio.cpp src/nativemaker/sas.cpp src/nativemaker/atrac.cpp src/nativemaker/mpeg.cpp src/nativemaker/mpeg_demux.cpp src/nativemaker/video.cpp src/nativemaker/umd.cpp src/nativemaker/firmware.cpp src/nativemaker/rtc.cpp src/nativemaker/utility_dialogs.cpp src/nativemaker/savedata.cpp src/nativemaker/network.cpp src/nativemaker/inet.cpp src/nativemaker/apctl.cpp src/nativemaker/interrupts.cpp)
-target_link_libraries(psp_nativemaker_runtime PUBLIC psprecomp_core ${CMAKE_DL_LIBS})
+find_package(Threads REQUIRED)
+target_link_libraries(psp_nativemaker_runtime PUBLIC psprecomp_core ${CMAKE_DL_LIBS} Threads::Threads)
 target_include_directories(psp_nativemaker_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 option(PSP_NATIVEMAKER_BUILD_BENCHMARKS "Build synthetic GE benchmark tools" OFF)
 if(PSP_NATIVEMAKER_BUILD_BENCHMARKS)
@@ -158,6 +159,20 @@ if(PSPRECOMP_BUILD_TESTS)
     target_include_directories(nativemaker_aot_fixture PRIVATE "${FIXTURE_DIR}")
     target_link_libraries(nativemaker_aot_fixture PRIVATE psp_nativemaker_runtime)
     add_test(NAME nativemaker_aot_fixture COMMAND nativemaker_aot_fixture "${FIXTURE_DIR}/fixture.elf")
+
+    set(CROSS_DIR "${CMAKE_CURRENT_BINARY_DIR}/vfpu_cross")
+    add_custom_command(OUTPUT "${CROSS_DIR}/fixture.elf"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CROSS_DIR}"
+        COMMAND $<TARGET_FILE:nativemaker_make_fixture> "${CROSS_DIR}/fixture.elf" --vfpu-cross
+        DEPENDS nativemaker_make_fixture VERBATIM)
+    add_custom_command(OUTPUT "${CROSS_DIR}/generated_unit_0000.cpp" "${CROSS_DIR}/generated_registry.cpp"
+        BYPRODUCTS "${CROSS_DIR}/generated_units.hpp" "${CROSS_DIR}/auto_codegen_report.json"
+        COMMAND $<TARGET_FILE:psp_recomp> "${CROSS_DIR}/fixture.elf" --auto "${CROSS_DIR}"
+        DEPENDS psp_recomp "${CROSS_DIR}/fixture.elf" VERBATIM)
+    add_executable(nativemaker_vfpu_cross_tests tests/fixtures/vfpu_cross_host.cpp
+        "${CROSS_DIR}/generated_unit_0000.cpp" "${CROSS_DIR}/generated_registry.cpp")
+    target_link_libraries(nativemaker_vfpu_cross_tests PRIVATE psp_nativemaker_runtime)
+    add_test(NAME nativemaker_vfpu_cross_tests COMMAND nativemaker_vfpu_cross_tests "${CROSS_DIR}/fixture.elf")
 
     # Compile and execute the same original fixture at deliberately tiny
     # partitions. 20 bytes splits a straight-line basic block; 8 bytes splits
@@ -1011,4 +1026,10 @@ if(PSPRECOMP_BUILD_TESTS)
     add_executable(nativemaker_edram_ownership_integration_tests tests/edram_ownership_integration_tests.cpp)
     target_link_libraries(nativemaker_edram_ownership_integration_tests PRIVATE psp_nativemaker_runtime)
     add_test(NAME nativemaker_edram_ownership_integration_tests COMMAND nativemaker_edram_ownership_integration_tests)
+endif()
+
+if(PSPRECOMP_BUILD_TESTS)
+    add_executable(nativemaker_ge_raster_span_tests tests/ge_raster_span_tests.cpp)
+    target_link_libraries(nativemaker_ge_raster_span_tests PRIVATE psp_nativemaker_runtime)
+    add_test(NAME nativemaker_ge_raster_span_tests COMMAND nativemaker_ge_raster_span_tests)
 endif()

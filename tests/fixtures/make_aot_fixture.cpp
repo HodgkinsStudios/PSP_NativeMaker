@@ -11,7 +11,8 @@ int main(int argc,char **argv){
     const bool callback=argc==3&&std::string(argv[2])=="--callback";
     const bool logical=argc==3&&std::string(argv[2])=="--logical";
     const bool jr_loop=argc==3&&std::string(argv[2])=="--jr-loop";
-    const std::uint32_t base=argc==3&&!loop&&!callback&&!logical&&!jr_loop?static_cast<std::uint32_t>(std::stoul(argv[2],nullptr,0)):0x08804000u;
+    const bool vfpu_cross=argc==3&&std::string(argv[2])=="--vfpu-cross";
+    const std::uint32_t base=argc==3&&!loop&&!callback&&!logical&&!jr_loop&&!vfpu_cross?static_cast<std::uint32_t>(std::stoul(argv[2],nullptr,0)):0x08804000u;
     std::array<std::uint8_t,0xa0> bytes{};
     auto put=[&](unsigned pos,std::uint32_t v,unsigned n){for(unsigned i=0;i<n;++i)bytes[pos+i]=static_cast<std::uint8_t>(v>>(8*i));};
     bytes[0]=0x7f;bytes[1]='E';bytes[2]='L';bytes[3]='F';bytes[4]=bytes[5]=bytes[6]=1;
@@ -31,6 +32,7 @@ int main(int argc,char **argv){
     // targets with an increment in each JR delay slot. This stresses the
     // original per-logical-dispatch 2048 local-transfer limit.
     const std::uint32_t jr_loop_code[]={0x10000003,0,0x02400008,0x25080001,0x02200008,0x25080001,0,0};
-    for(unsigned i=0;i<8;++i)put(0x80+4*i,jr_loop?jr_loop_code[i]:logical?logical_code[i]:callback?cb_code[i]:loop?loop_code[i]:code[i],4);
+    const std::uint32_t cross_code[]={0x66848088,0x6704008c,0x03e00008,0,0,0,0,0};
+    for(unsigned i=0;i<8;++i)put(0x80+4*i,vfpu_cross?cross_code[i]:jr_loop?jr_loop_code[i]:logical?logical_code[i]:callback?cb_code[i]:loop?loop_code[i]:code[i],4);
     std::ofstream out(argv[1],std::ios::binary);out.write(reinterpret_cast<const char *>(bytes.data()),bytes.size());return out?0:1;
 }
