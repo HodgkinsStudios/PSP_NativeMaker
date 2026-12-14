@@ -1,6 +1,6 @@
 # NM079 — ordinary PSP kernel mutexes
 
-Eight experimental `ThreadManForUser` APIs are implemented in the instance-owned scheduler. These use the shared UID source and actual guest thread state, not host mutexes or success-only stubs. The supplied PPSSPP reference was consulted for function identities, status layout and expected error/lifecycle semantics; this is an independent implementation, not a hardware-validated port.
+Eight experimental `ThreadManForUser` APIs are implemented in the instance-owned scheduler. These use the shared UID source and actual guest thread state, not host mutexes or success-only stubs. The supplied [PPSSPP](https://github.com/hrydgard/PPSSPP) reference was consulted for function identities, status layout and expected error/lifecycle semantics; this is an independent implementation, not a hardware-validated port.
 
 | NID | Function |
 |---|---|
@@ -22,3 +22,5 @@ Status records are little-endian, 56 bytes: size, name[32], attributes, initial 
 `nativemaker_mutex_tests` executes a real generated synthetic PSP PRX LockMutex call and verifies that its thread blocks and resumes after owner unlock. Additional cases check recursive/nonrecursive count handling, wrong-owner unlock, timeout, cancellation and deletion, FIFO versus priority handoff, owner exit, callback cancellation, bounded status records and invalid cancellation arguments. The first test attempt advanced virtual time too far before waking the owner; changing the fixture to detect actual Waiting state fixed that test. No runtime workaround was introduced. All 61 final Release suites passed.
 
 This is ordinary mutex support only, not lightweight mutexes, priority inheritance, exact PSP interrupt/preemption/timing behavior or exhaustive error-code compatibility. Guest callback-paused wait ordering, simultaneous timeout/unlock ordering, suspension combinations and nonstandard attributes/options still require reference/hardware testing. Pools, alarms and virtual timers remain missing. No new general hardware accuracy or performance milestone is claimed.
+
+For project-wide acknowledgments of [psprecomp](https://github.com/sp00nznet/psprecomp) and [PPSSPP](https://github.com/hrydgard/PPSSPP), including their distinct roles, see [Provenance and licensing](PROVENANCE.md).

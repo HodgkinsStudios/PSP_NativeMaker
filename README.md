@@ -93,3 +93,12 @@ Contributions should keep the generic runtime independent of game-specific addre
 ## License and credits
 
 The inherited framework retains the original PSPRecomp contributors' MIT notice; the existing `psprecomp` namespace, library and configuration names are preserved for source compatibility. See [LICENSE](LICENSE) and [provenance](docs/PROVENANCE.md). PSP_NativeMaker is developed by HodgkinsStudios. Optional FFmpeg/FFplay, system OpenGL and X11 are supplied by the host, not bundled here. This project is independent and is not affiliated with Sony or the PlayStation brand.
+
+### Acknowledgments
+
+Special thanks to the developers and contributors of both open-source projects used during PSP_NativeMaker's development:
+
+- **[psprecomp](https://github.com/sp00nznet/psprecomp) — sp00nznet and contributors.** The original PSP static recompilation framework is the foundation of this project and a technical reference for the Allegrex recompilation architecture. The inherited copyright and license notice are retained in [LICENSE](LICENSE).
+- **[PPSSPP](https://github.com/hrydgard/PPSSPP) — hrydgard and contributors.** An invaluable technical reference for PSP system behavior, hardware semantics, firmware interfaces, NIDs, data structures, graphics and other runtime compatibility research.
+
+Both projects have contributed valuable knowledge to the development of PSP_NativeMaker. See [provenance and licensing](docs/PROVENANCE.md) for the distinction between inherited code, reference use and applicable license obligations. Neither acknowledgment implies upstream endorsement or affiliation.

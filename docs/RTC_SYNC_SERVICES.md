@@ -1,6 +1,6 @@
 # NM078 — RTC and synchronization services
 
-The runtime now registers 28 additional experimental HLE imports. All are generic; no title checks, success-only placeholders, guest-memory patches or interpreter fallback. The supplied PPSSPP reference was used to identify NIDs, PSP date layout, synchronization status layouts and cancellation semantics; implementation is independent and no emulator implementation was merged. All hardware error codes and ordering remain provisional.
+The runtime now registers 28 additional experimental HLE imports. All are generic; no title checks, success-only placeholders, guest-memory patches or interpreter fallback. The supplied [PPSSPP](https://github.com/hrydgard/PPSSPP) reference was used to identify NIDs, PSP date layout, synchronization status layouts and cancellation semantics; implementation is independent and no emulator implementation was merged. All hardware error codes and ordering remain provisional.
 
 ## RTC (24 imports)
 
@@ -49,3 +49,5 @@ Existing SyncObjects now retain initial value and bounded 32-byte name (31 chars
 ## Evidence and remaining work
 
 `nativemaker_rtc_tests` invokes all 24 RTC services, verifies epoch/calendar limits, independent sessions, per-field error and no-write checks, timezone/daylight and signed/wide arithmetic, and executes actual generated PRX GetTick. `nativemaker_sync_cancel_tests` checks status serialization, waiter count and invalid requests, real generated PRX CancelSema, suspended waiter resumption, event cancellation, timeout and cancellation during a callback. These tests validate the modeled semantics, not PSP hardware timing or all ABI edge cases. No new graphics optimization or frontend changes. Mutexes, pools, timers, remaining module lifecycle, network/utility services, raw disc metadata, audio/media and stable SDK/ABI remain open.
+
+For project-wide acknowledgments of [psprecomp](https://github.com/sp00nznet/psprecomp) and [PPSSPP](https://github.com/hrydgard/PPSSPP), including their distinct roles, see [Provenance and licensing](PROVENANCE.md).

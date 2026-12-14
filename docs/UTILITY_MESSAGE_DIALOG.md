@@ -1,6 +1,6 @@
 # Experimental host-driven PSP message dialogs (NM077)
 
-Five sceUtility message-dialog NIDs are now bound: InitStart (2AD8E239), Update (95FC253B), GetStatus (9A1C91D7), ShutdownStart (67AF3428), and Abort (4928BD96). This is an experimental subset, not a PSP-hardware-verified implementation. Their parameter versions (572, 580, 708 bytes), message/error modes, option bits and result offsets were researched from the supplied PPSSPP `Core/Dialog/PSPMsgDialog.h/.cpp` and `Core/HLE/sceUtility.cpp` reference. Implementation is independent; no reference source is merged. The original lifecycle and memory checks for OSK and Savedata remain intact.
+Five sceUtility message-dialog NIDs are now bound: InitStart (2AD8E239), Update (95FC253B), GetStatus (9A1C91D7), ShutdownStart (67AF3428), and Abort (4928BD96). This is an experimental subset, not a PSP-hardware-verified implementation. Their parameter versions (572, 580, 708 bytes), message/error modes, option bits and result offsets were researched from the supplied [PPSSPP](https://github.com/hrydgard/PPSSPP) `Core/Dialog/PSPMsgDialog.h/.cpp` and `Core/HLE/sceUtility.cpp` reference. Implementation is independent; no reference source is merged. The original lifecycle and memory checks for OSK and Savedata remain intact.
 
 ## C++ host integration
 
@@ -15,3 +15,5 @@ Supported layout subset: V1 message/error with cancel, V2 text with optional Yes
 The current generic virtual-clock initialize/shutdown transitions are reused (1000us each); real PSP rendering, fade and update-count/timing, message sounds, language/font/layout, physical button mapping, common result semantics and exact invalid-parameter/abort timing still need PSP comparison. The host owns presentation; no window-dialog implementation or C host extension is provided yet. Text is a bounded byte string and is not interpreted as markup or executable input. Hardware/other commercial title validation remains open.
 
 Validation: synthetic real translated PRX calls Update, V1/V2/V3 output bounds, one explicit response, no automatic result, custom labels, no-cancel, descriptor mutation, shared OSK exclusion, disabled service, abort and common NativeSession opt-in/instance isolation. See `tests/fixtures/message_host.cpp` and CTest `nativemaker_message_tests`.
+
+For project-wide acknowledgments of [psprecomp](https://github.com/sp00nznet/psprecomp) and [PPSSPP](https://github.com/hrydgard/PPSSPP), including their distinct roles, see [Provenance and licensing](PROVENANCE.md).
