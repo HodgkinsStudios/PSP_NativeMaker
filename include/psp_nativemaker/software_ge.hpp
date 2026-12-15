@@ -4,6 +4,7 @@
 #include "psp_nativemaker/gl_edram_draw_session.hpp"
 #include "psp_nativemaker/canonical_cost.hpp"
 namespace psp_nativemaker {
+class RasterRowPool;
 // Reference raster path: explicit supported subset; writes actual guest VRAM.
 class SoftwareGe final:public GeBackend {
 public:
@@ -28,6 +29,8 @@ public:
     void enable_texture_cache() noexcept{texture_cache_enabled_=true;}
     struct TextureCacheStats {std::uint64_t hits{},misses{},bypasses{},decoded_texels{},batch_retained{},batch_adopted{},palette_hits{},palette_misses{};};
     TextureCacheStats texture_cache_stats()const noexcept{return texture_cache_stats_;}
+    struct RowWorkerStats {std::uint64_t textured_dispatches{},textured_jobs{},textured_candidates{},pooled_dispatches{},pool_threads_started{};};
+    RowWorkerStats row_worker_stats()const noexcept{return row_worker_stats_;}
     struct CanonicalStats {std::uint64_t accepted{},logical_draws{},declined{},attachment_declined{},sessions{},barriers{},prepare_declined{},layout_declined{},fallback_barriers{},event_barriers{},immediate_barriers{},fault_barriers{},fallback_runs{},fallback_groups{},cost_declined{},access_pages{},write_pages{},read_only_pages{},dirty_reused_pages{},cold_candidates{},cold_physical_bytes{},cold_compact_bytes{},ram_clut_skips{},ram_clut_pending_skips{},cold_queued_candidates{},cold_queued_declined{};std::array<std::uint64_t,7> access_histogram{};std::array<std::uint64_t,static_cast<unsigned>(GeFlushReason::Count)> flush_reasons{};};
     CanonicalStats canonical_stats()const noexcept{return canonical_stats_;}
     GlComputeRaster::PageStoreStats canonical_page_stats()const noexcept{return gl_?gl_->page_store_stats():GlComputeRaster::PageStoreStats{};}
@@ -71,6 +74,8 @@ private:
     std::shared_ptr<const std::vector<std::array<unsigned,4>>> palette_cache_;
     bool texture_cache_enabled_=false;
     TextureCacheStats texture_cache_stats_{};
+    RowWorkerStats row_worker_stats_{};
+    std::unique_ptr<RasterRowPool> row_pool_;
     std::uint64_t texture_cache_stamp_=0;
     std::array<double,3> normal_carry_{};
     void draw_impl(psprecomp::GuestMemory &,GeRegisters &,unsigned,unsigned,std::span<const GeImmediateVertex>);

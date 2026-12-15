@@ -2,6 +2,15 @@
 
 ## Unreleased — generic runtime compatibility
 
+- Optional persistent virtual memory-stick directories via `--ms0`, with protected-path validation, an exclusive advisory directory lock and isolated per-session storage by default.
+- Optional synchronous 2–4 host row workers for eligible large textured triangles and ordinary/projective sprites; validated source and target spans, serial fallback and exact modeled VRAM/observer differential tests.
+
+- Optional synchronous renderer-owned persistent row workers, with bounded thread reuse, exact coverage, current host FP environment and exception joining. No change to serial or transient defaults.
+
+- Connect the existing native-only AUTOLOAD/AUTOSAVE service to explicitly selected dedicated storage in the common native session and both probes. The profile runner validates and locks the separate root; no PSP save-format compatibility is claimed.
+
+- X11 host logs a startup, periodic (five host seconds) and exit progress snapshot with guest/host time, PC, vblanks, actual presentations, frame fingerprint, input/focus, host dispatch and presentation timing, and read-only guest thread waits. Avoid synchronous keyboard queries when no key/focus/mapping event occurred; keep neutral input when unfocused and resynchronize on focus or mapping changes. No guest code or C host ABI changes.
+
 - Preserve HLE diagnostic observer, software raster row-worker and local networking captures on older Clang compilers; make the X11 smoke test robust to virtual-display wrapper output redirection without dropping startup or error checks.
 
 - Sandbox-confined file remove, empty-directory removal, and same-directory no-overwrite rename on Linux. Reject special files, symlinks, traversal and read-only mounts. Cross-directory rename and exact PSP timings are not modeled.

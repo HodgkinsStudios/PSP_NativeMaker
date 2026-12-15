@@ -2,9 +2,13 @@
 """Launch an experimental native title build using its recorded profile.
 
 Game bytes remain in owner-selected paths. Each run gets a new private log and
-writable memory stick; runtime arguments are taken from the checked manifest.
+writable memory stick by default; an explicit persistent directory is optional.
+Runtime arguments are taken from the checked manifest.
 """
 import argparse
+import fcntl
+import os
+from contextlib import ExitStack
 import hashlib
 import json
 from pathlib import Path
@@ -44,6 +48,8 @@ def main():
     p.add_argument('profile', type=Path, help='Private build directory containing build_manifest.json')
     p.add_argument('image', type=Path, help='The original decrypted ELF/PRX used for the build')
     p.add_argument('--session', type=Path, required=True, help='Fresh private session directory')
+    p.add_argument('--ms0', type=Path, help='Existing dedicated persistent memory stick directory (default: isolated session/ms0)')
+    p.add_argument('--native-savedata-root', type=Path, help='Existing dedicated native-only save directory (opt-in; not PSP save format)')
     p.add_argument('--disc', type=Path, help='Optional original extracted disc tree, mounted read-only')
     p.add_argument('--local-adhoc', action='store_true', help='Isolated in-process PSP ad-hoc bus, no host networking')
     p.add_argument('--media-modules', action='store_true', help='Experimental decoder-backed firmware/media provider (requires --decoder)')
@@ -95,6 +101,16 @@ def main():
         p.error('invalid profile or input executable')
     if session.exists() or inside(session,SOURCE) or inside(image,session) or inside(session,profile) or (disc and (not disc.is_dir() or inside(session,disc) or inside(disc,session))):
         p.error('session must be a new private directory outside source, profile and disc tree')
+    persistent_ms0 = a.ms0.resolve(strict=True) if a.ms0 else None
+    if persistent_ms0 is not None:
+        protected = [SOURCE, profile, image, session] + ([disc] if disc else [])
+        if not persistent_ms0.is_dir() or any(inside(persistent_ms0, x) or inside(x, persistent_ms0) for x in protected):
+            p.error('persistent ms0 must be a dedicated directory disjoint from source, profile, input, session and disc')
+    savedata = a.native_savedata_root.resolve(strict=True) if a.native_savedata_root else None
+    if savedata is not None:
+        protected = [SOURCE, profile, image, session] + ([disc] if disc else []) + ([persistent_ms0] if persistent_ms0 else [])
+        if not savedata.is_dir() or any(inside(savedata, x) or inside(x, savedata) for x in protected):
+            p.error('native savedata root must be a dedicated directory disjoint from source, profile, input, session and mounted media')
     player = a.audio_player.resolve(strict=True) if a.audio_player else None
     if player and not player.is_file():
         p.error('audio player must be an existing executable file')
@@ -119,53 +135,70 @@ def main():
         raise ValueError('native executable SHA-256 mismatch')
     if a.allow_missing and m.get('diagnostic_build') is not True:
         p.error('--allow-missing requires an explicitly diagnostic build')
-    session.mkdir(parents=True,exist_ok=False)
-    ms0 = session/'ms0'; ms0.mkdir()
-    argv = [str(exe),str(image),'--ram-mib',str(ram),'--entry-stack',str(stack),'--entry-priority',str(priority),
-            '--ms0',str(ms0),'--arg',a.arg,'--slices',str(a.slices)]
-    if a.window:
-        argv += ['--batch',str(a.batch)]
-        if a.unpaced: argv += ['--unpaced']
-        if player: argv += ['--audio-player',str(player)]
-    else:
-        argv += ['--sample-slices',str(a.sample_slices),'--capture-ppm',str(session/'final.ppm')]
-    if disc: argv += ['--disc',str(disc)]
-    if decoder: argv += ['--decoder',str(decoder)]
-    if a.media_modules: argv += ['--media-modules']
-    if a.local_adhoc: argv += ['--local-adhoc']
-    if a.early_depth: argv += ['--early-depth']
-    if a.gl_compute: argv += ['--gl-compute']
-    if a.gl_canonical: argv += ['--gl-canonical']
-    if a.gl_canonical_adaptive: argv += ['--gl-canonical-adaptive']
-    if a.gl_canonical_ram_clut: argv += ['--gl-canonical-ram-clut']
-    if a.gl_hardware: argv += ['--gl-hardware']
-    if a.gl_batch: argv += ['--gl-batch']
-    if a.gl_resident: argv += ['--gl-resident']
-    if a.gl_multistate: argv += ['--gl-multistate']
-    if a.texture_cache: argv += ['--texture-cache']
-    if a.interactive: argv += ['--control-stdin']
-    if a.allow_missing: argv += ['--allow-missing']
-    if a.profile_ge: argv += ['--profile-ge']
-    print('Private session:',session,flush=True)
-    print('Runtime profile:',ram,'MiB, stack',stack,'priority',priority,flush=True)
-    # Line-buffer the probe on POSIX so the interactive ready prompt remains visible.
-    proc = subprocess.Popen(['stdbuf','-oL',*argv],cwd=session,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
-    try:
-        with (session/'trace.log').open('xb') as log:
-            for line in proc.stdout:
-                log.write(line); log.flush()
-                sys.stdout.buffer.write(line); sys.stdout.buffer.flush()
-        rc = proc.wait()
-    finally:
-        if proc.poll() is None:
-            proc.terminate()
-            try: proc.wait(timeout=5)
-            except subprocess.TimeoutExpired: proc.kill(); proc.wait()
-    (session/'result.json').write_text(json.dumps({'returncode':rc,'profile_sha256':digest(mf),
-        'source_image_sha256':m['source_image_sha256'],'native_executable_sha256':m['artifacts_sha256'][executable_name],
-        'ram_mib':ram,'entry_stack':stack,'entry_priority':priority,'diagnostic_missing':a.allow_missing,'frontend': 'x11' if a.window else 'diagnostic','audio_player': str(player) if player else None, 'experimental_media_modules':a.media_modules,'local_adhoc':a.local_adhoc, 'experimental_early_depth':a.early_depth,'experimental_gl_compute':a.gl_compute,'experimental_texture_cache':a.texture_cache,'experimental_gl_batch':a.gl_batch,'experimental_gl_resident':a.gl_resident,'experimental_gl_multistate':a.gl_multistate,'experimental_gl_hardware':a.gl_hardware,'experimental_gl_canonical':a.gl_canonical, 'experimental_gl_canonical_adaptive':a.gl_canonical_adaptive, 'experimental_gl_canonical_ram_clut':a.gl_canonical_ram_clut},indent=2)+'\n')
-    return rc  # Preserve native probe exit: complete=0, budget=3, fault/deadlock=4.
-
+    # Lock the directory itself rather than creating a guest-visible lock file.
+    # Pass the descriptor through exec so a surviving native child still holds it.
+    with ExitStack() as cleanup:
+        lock_fds = ()
+        for directory, label in ((persistent_ms0, 'persistent ms0'), (savedata, 'native savedata root')):
+            if directory is None:
+                continue
+            lock_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            cleanup.callback(os.close, lock_fd)
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                p.error(f'{label} is already in use by another runner')
+            lock_fds += (lock_fd,)
+        session.mkdir(parents=True,exist_ok=False)
+        ms0 = persistent_ms0 or session/'ms0'
+        if persistent_ms0 is None:
+            ms0.mkdir()
+        argv = [str(exe),str(image),'--ram-mib',str(ram),'--entry-stack',str(stack),'--entry-priority',str(priority),
+                '--ms0',str(ms0),'--arg',a.arg,'--slices',str(a.slices)]
+        if a.window:
+            argv += ['--batch',str(a.batch)]
+            if a.unpaced: argv += ['--unpaced']
+            if player: argv += ['--audio-player',str(player)]
+        else:
+            argv += ['--sample-slices',str(a.sample_slices),'--capture-ppm',str(session/'final.ppm')]
+        if savedata: argv += ['--native-savedata-root',str(savedata)]
+        if disc: argv += ['--disc',str(disc)]
+        if decoder: argv += ['--decoder',str(decoder)]
+        if a.media_modules: argv += ['--media-modules']
+        if a.local_adhoc: argv += ['--local-adhoc']
+        if a.early_depth: argv += ['--early-depth']
+        if a.gl_compute: argv += ['--gl-compute']
+        if a.gl_canonical: argv += ['--gl-canonical']
+        if a.gl_canonical_adaptive: argv += ['--gl-canonical-adaptive']
+        if a.gl_canonical_ram_clut: argv += ['--gl-canonical-ram-clut']
+        if a.gl_hardware: argv += ['--gl-hardware']
+        if a.gl_batch: argv += ['--gl-batch']
+        if a.gl_resident: argv += ['--gl-resident']
+        if a.gl_multistate: argv += ['--gl-multistate']
+        if a.texture_cache: argv += ['--texture-cache']
+        if a.interactive: argv += ['--control-stdin']
+        if a.allow_missing: argv += ['--allow-missing']
+        if a.profile_ge: argv += ['--profile-ge']
+        print('Private session:',session,flush=True)
+        print('Runtime profile:',ram,'MiB, stack',stack,'priority',priority,flush=True)
+        # Line-buffer the probe on POSIX so the interactive ready prompt remains visible.
+        proc = subprocess.Popen(['stdbuf','-oL',*argv],cwd=session,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,pass_fds=lock_fds)
+        try:
+            with (session/'trace.log').open('xb') as log:
+                for line in proc.stdout:
+                    log.write(line); log.flush()
+                    sys.stdout.buffer.write(line); sys.stdout.buffer.flush()
+            rc = proc.wait()
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try: proc.wait(timeout=5)
+                except subprocess.TimeoutExpired: proc.kill(); proc.wait()
+        (session/'result.json').write_text(json.dumps({'returncode':rc,'profile_sha256':digest(mf),
+            'source_image_sha256':m['source_image_sha256'],'native_executable_sha256':m['artifacts_sha256'][executable_name],
+            'memory_stick': str(ms0), 'persistent_memory_stick': persistent_ms0 is not None, 'native_savedata_root': str(savedata) if savedata else None,
+            'ram_mib':ram,'entry_stack':stack,'entry_priority':priority,'diagnostic_missing':a.allow_missing,'frontend': 'x11' if a.window else 'diagnostic','audio_player': str(player) if player else None, 'experimental_media_modules':a.media_modules,'local_adhoc':a.local_adhoc, 'experimental_early_depth':a.early_depth,'experimental_gl_compute':a.gl_compute,'experimental_texture_cache':a.texture_cache,'experimental_gl_batch':a.gl_batch,'experimental_gl_resident':a.gl_resident,'experimental_gl_multistate':a.gl_multistate,'experimental_gl_hardware':a.gl_hardware,'experimental_gl_canonical':a.gl_canonical, 'experimental_gl_canonical_adaptive':a.gl_canonical_adaptive, 'experimental_gl_canonical_ram_clut':a.gl_canonical_ram_clut},indent=2)+'\n')
+        return rc  # Preserve native probe exit: complete=0, budget=3, fault/deadlock=4.
 
 if __name__ == '__main__':
     try:

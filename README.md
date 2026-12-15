@@ -65,9 +65,10 @@ Generated code is linked against the matching runtime at build time. Unsupported
 
 The current main-branch development update extends the 0.1.0 preview without changing the AOT architecture or release version:
 
-- **Storage:** exact-case disc lookup and validated original-sector sidecars, bounded file status, mount-confined remove/rmdir and Linux same-directory non-overwriting rename.
+- **Storage:** exact-case disc lookup and validated original-sector sidecars, bounded file status, mount-confined remove/rmdir and Linux same-directory non-overwriting rename; optional persistent memory-stick and separate native-only AUTOLOAD/AUTOSAVE storage.
 - **Firmware and CPU:** virtual power callbacks, nonblocking volatile-memory lock/unlock and aliases, virtual WLAN/MAC state, and VCRS/VDET static lowering; broader PSP timing and blocking waits remain incomplete.
-- **Graphics:** experimental per-draw texture feedback snapshots and reference-checked scalar raster improvements. Optional synchronous 2–4 row workers are disabled by default; enable with `NATIVEMAKER_RASTER_WORKERS=4` for controlled comparisons.
+- **Graphics:** experimental per-draw texture feedback snapshots and reference-checked scalar raster improvements. Optional synchronous 2–4 row workers are disabled by default; enable with `NATIVEMAKER_RASTER_WORKERS=4` for controlled comparisons; separately opt in to validated large textured rows with `NATIVEMAKER_TEXTURED_RASTER_WORKERS=4`. Optionally reuse renderer-owned threads with `NATIVEMAKER_RASTER_PERSISTENT_WORKERS=1`; serial and transient defaults are unchanged.
+- **Host and diagnostics:** event-driven X11 keymap refresh, neutral input on focus loss, periodic guest/host progress, frame fingerprints, input counters and read-only thread-wait snapshots.
 - **Audio:** allocated ATRAC context replacement and channel/nominal bitrate queries. Streaming loops and secondary buffers remain unsupported.
 
 All changes are generic and exercised with asset-free fixtures. See the detailed [capabilities](docs/CAPABILITIES.md), [runtime compatibility notes](docs/DISC_LAYOUT_AND_FEEDBACK.md), [firmware notes](docs/POWER_WLAN_VFPU.md), [GE optimization notes](docs/GE_RASTER_OPTIMIZATION.md) and [ATRAC notes](docs/ATRAC_SERVICES.md). No commercial title data or generated title code is distributed.
@@ -102,3 +103,7 @@ Special thanks to the developers and contributors of both open-source projects u
 - **[PPSSPP](https://github.com/hrydgard/PPSSPP) — hrydgard and contributors.** An invaluable technical reference for PSP system behavior, hardware semantics, firmware interfaces, NIDs, data structures, graphics and other runtime compatibility research.
 
 Both projects have contributed valuable knowledge to the development of PSP_NativeMaker. See [provenance and licensing](docs/PROVENANCE.md) for the distinction between inherited code, reference use and applicable license obligations. Neither acknowledgment implies upstream endorsement or affiliation.
+
+### Optional native-only savedata
+
+For controlled tests, create an empty dedicated directory outside the mounted disc, memory stick, build and session trees, then pass `--native-savedata-root DIR` to the profile runner. This activates the existing limited AUTOLOAD/AUTOSAVE backend; it is not a PSP save importer or a standard PSP memory-stick format. The native envelope is kept separate from guest files and the runner locks that root. Default behavior remains unchanged.

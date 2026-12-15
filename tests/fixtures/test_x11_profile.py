@@ -34,6 +34,15 @@ with tempfile.TemporaryDirectory(prefix='nm-window-profile-') as temp:
     assert report['experimental_early_depth'] is False and report['experimental_gl_batch'] is False and report['experimental_gl_resident'] is False and report['experimental_gl_multistate'] is False
     assert report['frontend']=='x11' and report['native_executable_sha256']==mf['artifacts_sha256']['native_title_window']
     assert 'window_result=complete' in (session/'trace.log').read_text() and (session/'ms0').is_dir()
+    assert report['persistent_memory_stick'] is False
+    stick=root/'memory-stick'; stick.mkdir(); marker=stick/'retained.dat'; marker.write_bytes(b'prior data')
+    savedata=root/'native-save'; savedata.mkdir()
+    shared=call([xvfb,'-a',sys.executable,runner,profile,fixture,'--session',root/'persistent','--arg','fixture','--slices','100','--batch','4','--window','--ms0',stick,'--native-savedata-root',savedata])
+    assert shared.returncode==0 and marker.read_bytes()==b'prior data',shared
+    shared_report=json.loads((root/'persistent'/'result.json').read_text())
+    assert shared_report['persistent_memory_stick'] is True and shared_report['memory_stick']==str(stick)
+    assert not (root/'persistent'/'ms0').exists()
+    assert shared_report['native_savedata_root']==str(savedata)
     depth=call([xvfb,'-a',sys.executable,runner,profile,fixture,'--session',root/'depth','--arg','fixture','--slices','100','--batch','4','--window','--early-depth'])
     assert depth.returncode==0 and 'early depth experimental' in depth.stdout and 'v0=15' in depth.stdout,depth
     assert json.loads((root/'depth'/'result.json').read_text())['experimental_early_depth'] is True

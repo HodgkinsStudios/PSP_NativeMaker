@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """End-to-end generic title builder using a real relocated, asset-free PRX."""
 import hashlib
+import fcntl
+import os
 import json
 from pathlib import Path
 import subprocess
@@ -79,6 +81,41 @@ with tempfile.TemporaryDirectory(prefix='nm-title-build-') as tmp:
     assert json.loads((root/'depth'/'result.json').read_text())['experimental_early_depth'] is True
     assert saved['ram_mib']==64 and saved['entry_stack']==0x4000 and saved['entry_priority']==24
     assert call(command).returncode!=0, 'existing session must be rejected'
+    assert saved['persistent_memory_stick'] is False and saved['memory_stick']==str(session/'ms0')
+    stick=root/'persistent-ms0'; stick.mkdir(); marker=stick/'existing.bin'; marker.write_bytes(b'existing-save')
+    def persistent(run, path=stick):
+        return [sys.executable,runner,output,fixture,'--session',root/run,'--arg','fixture','--slices','100','--sample-slices','1','--ms0',path]
+    for name in ('persist-first','persist-second'):
+        result=call(persistent(name))
+        assert result.returncode==0 and marker.read_bytes()==b'existing-save',result
+        report=json.loads((root/name/'result.json').read_text())
+        assert report['persistent_memory_stick'] is True and report['memory_stick']==str(stick)
+        assert not (root/name/'ms0').exists()
+    fd=os.open(stick,os.O_RDONLY|os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        result=call(persistent('locked'))
+        assert result.returncode==2 and 'already in use' in result.stderr and not (root/'locked').exists(),result
+    finally:
+        os.close(fd)
+    for invalid in (output,root,root/'absent',marker):
+        result=call(persistent('bad-stick',invalid))
+        assert result.returncode==2 and not (root/'bad-stick').exists(),result
+    native_save=root/'native-save'; native_save.mkdir()
+    for name in ('native-save-first','native-save-second'):
+        result=call([*persistent(name),'--native-savedata-root',native_save])
+        assert result.returncode==0,result
+        assert json.loads((root/name/'result.json').read_text())['native_savedata_root']==str(native_save)
+    fd=os.open(native_save,os.O_RDONLY|os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        result=call([*persistent('native-save-locked'),'--native-savedata-root',native_save])
+        assert result.returncode==2 and 'native savedata root is already in use' in result.stderr and not (root/'native-save-locked').exists(),result
+    finally:
+        os.close(fd)
+    for invalid in (stick,output,root,root/'absent',marker):
+        result=call([*persistent('bad-save-root'),'--native-savedata-root',invalid])
+        assert result.returncode==2 and not (root/'bad-save-root').exists(),result
     damaged=root/'damaged'; damaged.mkdir()
     (damaged/'native_title').write_bytes(exe.read_bytes()+b'x')
     (damaged/'build_manifest.json').write_text(json.dumps(manifest))

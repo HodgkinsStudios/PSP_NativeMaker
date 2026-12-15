@@ -31,4 +31,4 @@ Use a fresh output directory and trusted, legally obtained decrypted ELF/PRX. `p
 
 ## Diagnostics
 
-Preserve the error text, OS version, compiler versions, build options and minimal asset-free reproducer. Do not post raw commercial executables, game content, generated game code, save files, private paths or memory dumps. For graphics issues retry the default software renderer and disable optional media/audio flags before comparing driver-dependent paths. A startup failure can occur before the window exists.
+Preserve the error text, OS version, compiler versions, build options and minimal asset-free reproducer. Do not post raw commercial executables, game content, generated game code, save files, private paths or memory dumps. For graphics issues retry the default software renderer and disable optional media/audio flags before comparing driver-dependent paths. A startup failure can occur before the window exists. For a running X11 window retain the startup, periodic and exit `window_progress` / `window_threads` records; compare guest time, frame fingerprints and waiting threads before declaring a deadlock. See [host diagnostics](HOST_AND_GRAPHICS.md).

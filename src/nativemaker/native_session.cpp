@@ -46,10 +46,26 @@ NativeSession::NativeSession(NativeSessionConfig c,const GeneratedModule& genera
     std::shared_ptr<DeviceIo> io;std::shared_ptr<SavedataStore> save;AtracDecoder atrac;VideoDecoder video;VideoStreamDecoder video_stream;
 #ifdef PSP_NATIVEMAKER_POSIX_IO
     io=install_device_io(runtime);if(!config_.disc.empty())io->mount_disc_tree("disc0",config_.disc);if(!config_.ms0.empty())io->mount("ms0",config_.ms0,true);
+    if(!config_.native_savedata_root.empty()){
+        // The experimental native envelope is not a PSP memory-stick file.
+        // Do not place it in the original media or guest-mounted directories.
+        const auto root=std::filesystem::canonical(config_.native_savedata_root);
+        auto contains=[](const auto& parent,const auto& child){
+            auto a=parent.begin(),b=child.begin();
+            for(;a!=parent.end()&&b!=child.end()&&*a==*b;++a,++b){}
+            return a==parent.end();
+        };
+        for(const auto& path:{config_.image,config_.disc,config_.ms0})if(!path.empty()){
+            const auto other=std::filesystem::canonical(path);
+            if(contains(root,other)||contains(other,root))throw std::invalid_argument("Native savedata root must be disjoint from image and mounted media");
+        }
+        // Open the original final component with O_NOFOLLOW in the backend.
+        save=make_posix_savedata_store(config_.native_savedata_root);
+    }
     install_async_device_io(runtime,io,scheduler,clock);
     if(!config_.decoder.empty()){atrac=ffmpeg_atrac_decoder(config_.decoder);video=ffmpeg_avc_decoder(config_.decoder);if(config_.media_firmware_providers)video_stream=ffmpeg_avc_stream_decoder(config_.decoder);}
 #else
-    if(!config_.disc.empty()||!config_.ms0.empty()||!config_.decoder.empty())throw std::runtime_error("POSIX device/media backend unavailable");
+    if(!config_.disc.empty()||!config_.ms0.empty()||!config_.decoder.empty()||!config_.native_savedata_root.empty())throw std::runtime_error("POSIX device/media backend unavailable");
 #endif
     install_atrac(runtime,atrac);auto mpeg=install_mpeg(runtime,scheduler,video,atrac,video_stream);
     auto umd=install_umd(runtime,clock,scheduler,[io,has_disc=!config_.disc.empty()](bool enabled){if(io&&has_disc)io->set_available("disc0",enabled);});if(!config_.disc.empty())umd->set_medium(true);

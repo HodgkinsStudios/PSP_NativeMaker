@@ -1,4 +1,5 @@
 #include "psp_nativemaker/software_ge.hpp"
+#include "raster_row_pool.hpp"
 #include "psprecomp/common.hpp"
 #include <algorithm>
 #include <bit>
@@ -16,6 +17,8 @@
 #include <chrono>
 #include <thread>
 #include <system_error>
+#include <exception>
+#include <utility>
 namespace psp_nativemaker {
 namespace {
 using Color=std::array<unsigned,4>;
@@ -215,6 +218,8 @@ struct Surface {
     std::uint8_t *direct_color=nullptr,*direct_depth=nullptr;
     bool early_depth=false;
     bool fast_raster=true;
+    SoftwareGe::RowWorkerStats* row_worker_stats=nullptr;
+    std::unique_ptr<RasterRowPool>* row_pool=nullptr;
     static unsigned read_pixel(const std::uint8_t*p,unsigned n){
         if(n==2){std::uint16_t v;std::memcpy(&v,p,2);if constexpr(std::endian::native==std::endian::big)v=static_cast<std::uint16_t>((v>>8)|(v<<8));return v;}
         std::uint32_t v;std::memcpy(&v,p,4);if constexpr(std::endian::native==std::endian::big)v=((v&0xff)<<24)|((v&0xff00)<<8)|((v>>8)&0xff00)|(v>>24);return v;
@@ -553,6 +558,56 @@ void clip_edge_row(const Vertex&a,const Vertex&b,bool inclusive,double cy,int&lo
     while(left<right){const int mid=left+(right-left)/2;if(inside(mid)==first)left=mid+1;else right=mid;}
     if(first)hi=left;else lo=left;
 }
+// Synchronous, disjoint-row dispatch. RAM reads use the validated contiguous
+// AOT fast path; raw EDRAM reads require a retained unobserved span. Feedback
+// was converted to an immutable decoded snapshot during draw preflight.
+// No guest execution or later primitive is allowed until every row joins.
+unsigned raster_row_workers(const Surface&s,const PixelBox&box,bool untextured){
+    if(!s.fast_raster||!s.direct_color||((s.ztest||s.zwrite)&&!s.direct_depth)||box.b-box.t<64||box.work()<65536)return 1;
+    if(!s.texture&&!untextured)return 1;
+    const char* opt=std::getenv(s.texture?"NATIVEMAKER_TEXTURED_RASTER_WORKERS":"NATIVEMAKER_RASTER_WORKERS");
+    if(!opt||opt[0]<'2'||opt[0]>'4'||opt[1]!='\0')return 1;
+    if(s.texture){
+        for(const auto&lv:s.texture->levels){
+            if(lv.decoded||lv.direct)continue;
+            if(psprecomp::GuestMemory::canonical(lv.base)<psprecomp::GuestMemory::kPhysicalBase||
+               !std::as_const(s.m).raw_pointer(lv.base,lv.span))return 1;
+        }
+    }
+    return unsigned(opt[0]-'0');
+}
+template<class Rows> void dispatch_raster_rows(Surface&s,const PixelBox&box,Rows&&rows,bool untextured){
+    const unsigned workers=raster_row_workers(s,box,untextured);
+    const int t=box.t,bot=box.b;
+    if(workers==1){rows(t,bot);return;}
+    // Optional persistent renderer-owned worker pool; keep the original
+    // transient implementation available for controlled A/B comparisons.
+    const char* persistent=std::getenv("NATIVEMAKER_RASTER_PERSISTENT_WORKERS");
+    if(s.row_pool&&persistent&&persistent[0]=='1'&&persistent[1]=='\0'){
+        if(!*s.row_pool){try{*s.row_pool=std::make_unique<RasterRowPool>();}catch(const std::bad_alloc&){}}
+        if(*s.row_pool){
+            auto&pool=**s.row_pool;
+            const unsigned jobs=pool.dispatch(workers,t,bot,rows);
+            if(s.row_worker_stats){auto&stats=*s.row_worker_stats;stats.pool_threads_started=pool.threads_started();if(jobs>1){++stats.pooled_dispatches;if(s.texture){++stats.textured_dispatches;stats.textured_jobs+=jobs;stats.textured_candidates+=box.work();}}}
+            return;
+        }
+    }
+    // Catch unexpected worker errors rather than terminating the process.
+    // Preflight is still responsible for excluding invalid texture accesses.
+    std::array<std::exception_ptr,4> errors{};
+    std::array<std::jthread,3> pool;
+    unsigned launched=0;
+    for(;launched+1<workers;++launched){
+        const int first=t+(bot-t)*int(launched)/int(workers),last=t+(bot-t)*int(launched+1)/int(workers);
+        const unsigned job=launched;
+        try{pool[launched]=std::jthread([&,first,last,job]{try{rows(first,last);}catch(...){errors[job]=std::current_exception();}});}
+        catch(const std::system_error&){break;}
+    }
+    if(s.texture&&launched&&s.row_worker_stats){auto&stats=*s.row_worker_stats;++stats.textured_dispatches;stats.textured_jobs+=launched+1;stats.textured_candidates+=box.work();}
+    try{rows(t+(bot-t)*int(launched)/int(workers),bot);}catch(...){errors[launched]=std::current_exception();}
+    for(unsigned i=0;i<launched;++i)pool[i].join();
+    for(const auto&error:errors)if(error)std::rethrow_exception(error);
+}
 // The no-texture, unobserved, simple target path performs exactly the same
 // coverage, depth quantization, color interpolation and masked writes. With
 // disjoint validated targets and no fragment side effects, depth rejection
@@ -582,27 +637,7 @@ void triangle(Surface&s,Vertex a,Vertex b,Vertex c,bool smooth){auto flat=c.colo
         double U=0,V=0,q=1,gradient=0;
         if(uv_needed){const auto den=u*aq+v*bq+w*cq;q=den/area;U=(u*au+v*bu+w*cu)/den;V=(u*av+v*bv+w*cv)/den;if(lod)gradient=std::max({std::abs(ux-U*qx),std::abs(uy-U*qy),std::abs(vx-V*qx),std::abs(vy-V*qy)})/q;}
         s.put(x,y,(u*a.z+v*b.z+w*c.z)/area,col,U,V,sec,gradient,q,s.fog?(u*a.fog+v*b.fog+w*c.fog)/area:255.);}}};
-    // Optional host row workers, only for untextured draws on disjoint,
-    // validated, unobserved direct targets. Each worker owns distinct rows;
-    // triangle submission order is unchanged and all workers join here.
-    // Textures and guest-memory accessors stay on the original serial path.
-    unsigned workers=1;
-    if(s.fast_raster && !s.texture && s.direct_color && (!(s.ztest||s.zwrite)||s.direct_depth) &&
-       bot-t>=64 && std::uint64_t(std::max(0,r-l))*std::uint64_t(bot-t)>=65536){
-        if(const char* opt=std::getenv("NATIVEMAKER_RASTER_WORKERS")){
-            if(opt[0]>='2' && opt[0]<='4' && opt[1]=='\0')workers=unsigned(opt[0]-'0');
-        }
-    }
-    if(workers==1){rows(t,bot);return;}
-    std::array<std::jthread,3> pool;
-    unsigned launched=0;
-    for(;launched+1<workers;++launched){
-        const int first=t+(bot-t)*int(launched)/int(workers),last=t+(bot-t)*int(launched+1)/int(workers);
-        try {pool[launched]=std::jthread([&,first,last]{rows(first,last);});}
-        catch(const std::system_error&){break;}
-    }
-    rows(t+(bot-t)*int(launched)/int(workers),bot);
-    // jthread destruction joins before any draw state or lease is released.
+    dispatch_raster_rows(s,box,rows,true);
 }
 // Reference aliased line raster. A pixel is a diamond in screen space; in
 // the rotated (x+y,x-y) basis its coverage region is a square. Include a
@@ -662,18 +697,19 @@ void line(Surface&s,const Vertex&a,const Vertex&b,bool smooth){
     }
 }
 void sprite(Surface&s,const Vertex&a,const Vertex&b){
-    const auto [l,t,r,bot]=sprite_box(s,a,b);if(l>=r||t>=bot)return;
+    const auto box=sprite_box(s,a,b);const int l=box.l,t=box.t,r=box.r,bot=box.b;if(l>=r||t>=bot)return;
     const auto dx=b.x-a.x,dy=b.y-a.y;
     const bool rotated=(dx>0)!=(dy>0);
     const double aq=a.invw,bq=b.invw,au=a.u*aq,bu=b.u*bq,av=a.v*aq,bv=b.v*bq;
     const double qx=(bq-aq)/dx,ux=rotated?0:(bu-au)/dx,uy=rotated?(bu-au)/dy:0,vx=rotated?(bv-av)/dx:0,vy=rotated?0:(bv-av)/dy;
     const bool lod=s.texture&&s.texture->needs_lod()&&s.texture->lodmode==0;
-    for(int y=t;y<bot;++y)for(int x=l;x<r;++x){
+    auto rows=[&](int first,int last){for(int y=first;y<last;++y)for(int x=l;x<r;++x){
         const double X=x+0.5-a.x,Y=y+0.5-a.y,q=aq+qx*X;
         const double U=(au+ux*X+uy*Y)/q,V=(av+vx*X+vy*Y)/q;
         const double gradient=lod?std::max({std::abs(ux-U*qx),std::abs(uy),std::abs(vx-V*qx),std::abs(vy)})/q:0.;
         s.put(x,y,b.z,b.color,U,V,b.secondary,gradient,q,b.fog);
-    }
+    }};
+    dispatch_raster_rows(s,box,rows,false);
 }
 // Constant fragments need no texture arithmetic or destination unpack.
 // Direct spans already exclude observers/watchers and overlapping targets.
@@ -726,7 +762,7 @@ bool gl_sprites(GlComputeRaster&gpu,Surface&s,std::span<const std::array<Vertex,
 // axis and T from the other axis; rotated endpoint pairs exchange axes.
 // Keep this separate from ordinary sprites to preserve their arithmetic.
 void projective_sprite(Surface&s,const Vertex&a,const Vertex&b){
-    const auto [l,t,r,bot]=sprite_box(s,a,b);if(l>=r||t>=bot)return;
+    const auto box=sprite_box(s,a,b);const int l=box.l,t=box.t,r=box.r,bot=box.b;if(l>=r||t>=bot)return;
     const double dx=b.x-a.x,dy=b.y-a.y;
     const bool rotated=(dx>0)!=(dy>0);
     const double ds=(b.u-a.u)*a.invw,dt=(b.v-a.v)*a.invw,dq=(b.texq-a.texq)*a.invw;
@@ -734,13 +770,14 @@ void projective_sprite(Surface&s,const Vertex&a,const Vertex&b){
     const double tx=rotated?dt/dx:0,ty=rotated?0:dt/dy;
     const double qx=rotated?0:dq/dx,qy=rotated?dq/dy:0;
     const bool lod=s.texture->needs_lod()&&s.texture->lodmode==0;
-    for(int y=t;y<bot;++y)for(int x=l;x<r;++x){
+    auto rows=[&](int first,int last){for(int y=first;y<last;++y)for(int x=l;x<r;++x){
         const double X=x+0.5-a.x,Y=y+0.5-a.y;
         const double q=a.texq*a.invw+qx*X+qy*Y;
         const double U=(a.u*a.invw+sx*X+sy*Y)/q,V=(a.v*a.invw+tx*X+ty*Y)/q;
         const double gradient=lod?std::max({std::abs(sx-U*qx),std::abs(sy-U*qy),std::abs(tx-V*qx),std::abs(ty-V*qy)})/q:0.;
         s.put(x,y,b.z,b.color,U,V,b.secondary,gradient,q,b.fog);
-    }
+    }};
+    dispatch_raster_rows(s,box,rows,false);
 }
 // Original reference transform/clip stage. PSP float24 values are expanded
 // exactly into float, then evaluated in double for bounded host arithmetic.
@@ -1106,7 +1143,7 @@ void SoftwareGe::flush_legacy_groups(std::span<std::unique_ptr<BatchState>> pend
 }
 void SoftwareGe::end_batch(){end_batch(GeFlushReason::EventEnd);}
 void SoftwareGe::end_batch(GeFlushReason reason){batch_active_=false;flush_batch(reason);}
-SoftwareGe::~SoftwareGe(){if(gl_canonical_enabled_){const auto p=canonical_page_stats();std::cerr<<"GL canonical accepted="<<canonical_stats_.accepted<<" logical="<<canonical_stats_.logical_draws<<" declined="<<canonical_stats_.declined<<" attachment_declined="<<canonical_stats_.attachment_declined<<" sessions="<<canonical_stats_.sessions<<" barriers="<<canonical_stats_.barriers<<" page_uploads="<<p.uploads<<" page_readbacks="<<p.readbacks<<" upload_calls="<<p.upload_calls<<" readback_calls="<<p.readback_calls<<" prepare_declined="<<canonical_stats_.prepare_declined<<" layout_declined="<<canonical_stats_.layout_declined<<" fallback_barriers="<<canonical_stats_.fallback_barriers<<" event_barriers="<<canonical_stats_.event_barriers<<" immediate_barriers="<<canonical_stats_.immediate_barriers<<" fault_barriers="<<canonical_stats_.fault_barriers<<" fallback_runs="<<canonical_stats_.fallback_runs<<" fallback_groups="<<canonical_stats_.fallback_groups<<" cost_declined="<<canonical_stats_.cost_declined<<" access_pages="<<canonical_stats_.access_pages<<" write_pages="<<canonical_stats_.write_pages<<" read_only_pages="<<canonical_stats_.read_only_pages<<" dirty_reused_pages="<<canonical_stats_.dirty_reused_pages<<" cold_candidates="<<canonical_stats_.cold_candidates<<" cold_physical_bytes="<<canonical_stats_.cold_physical_bytes<<" cold_compact_bytes="<<canonical_stats_.cold_compact_bytes<<" ram_clut_skips="<<canonical_stats_.ram_clut_skips<<" ram_clut_pending_skips="<<canonical_stats_.ram_clut_pending_skips<<'\n';std::cerr<<"GL canonical queued cold candidates="<<canonical_stats_.cold_queued_candidates<<" declined="<<canonical_stats_.cold_queued_declined<<'\n';std::cerr<<"GL canonical access histogram (1,4,16,64,128,256,512)=";for(auto n:canonical_stats_.access_histogram)std::cerr<<n<<',';std::cerr<<"\nGL canonical flush reasons (unspecified,event_end,event_fault,stall,command_fetch,transfer,clut,texture_barrier,immediate_command,end_signal_finish,budget,group_limit,source_hazard,scalar_draw)=";for(auto n:canonical_stats_.flush_reasons)std::cerr<<n<<',';std::cerr<<'\n';}if(gl_){for(unsigned prim=0;prim<7;++prim){const auto&counts=draw_work_stats_.calls[prim];if(std::all_of(counts.begin(),counts.end(),[](auto v){return v==0;}))continue;std::cerr<<"GL work primitive="<<prim<<" calls=";for(auto v:counts)std::cerr<<v<<',';std::cerr<<" candidate_pixels=";for(auto v:draw_work_stats_.candidate_pixels[prim])std::cerr<<v<<',';std::cerr<<'\n';}std::cerr<<"GL geometry first_plane_rejections="<<draw_work_stats_.first_plane_rejections<<'\n';std::cerr<<"GL nonempty state bits(texture,blend,stencil,depth,through)=";for(auto n:draw_work_stats_.nonempty_state)std::cerr<<n<<',';std::cerr<<'\n';}if(gl_batch_enabled_)std::cerr<<"GL batch queued="<<batch_stats_.queued<<" gpu_groups="<<batch_stats_.gpu_groups<<" gpu_logical_draws="<<batch_stats_.gpu_logical_draws<<" cpu_groups="<<batch_stats_.cpu_groups<<" cpu_logical_draws="<<batch_stats_.cpu_logical_draws<<" max_group="<<batch_stats_.max_group<<'\n';if(gl_batch_enabled_)std::cerr<<"GL batch empty_barriers_avoided="<<batch_stats_.empty_barriers_avoided<<'\n';if(texture_cache_enabled_)std::cerr<<"texture_cache hits="<<texture_cache_stats_.hits<<" misses="<<texture_cache_stats_.misses<<" bypasses="<<texture_cache_stats_.bypasses<<" decoded_texels="<<texture_cache_stats_.decoded_texels<<" batch_retained="<<texture_cache_stats_.batch_retained<<" batch_adopted="<<texture_cache_stats_.batch_adopted<<" palette_hits="<<texture_cache_stats_.palette_hits<<" palette_misses="<<texture_cache_stats_.palette_misses<<'\n';}
+SoftwareGe::~SoftwareGe(){if(row_worker_stats_.pooled_dispatches)std::cerr<<"persistent_row_workers dispatches="<<row_worker_stats_.pooled_dispatches<<" threads_started="<<row_worker_stats_.pool_threads_started<<'\n';if(row_worker_stats_.textured_dispatches)std::cerr<<"textured_row_workers dispatches="<<row_worker_stats_.textured_dispatches<<" jobs="<<row_worker_stats_.textured_jobs<<" candidates="<<row_worker_stats_.textured_candidates<<'\n';if(gl_canonical_enabled_){const auto p=canonical_page_stats();std::cerr<<"GL canonical accepted="<<canonical_stats_.accepted<<" logical="<<canonical_stats_.logical_draws<<" declined="<<canonical_stats_.declined<<" attachment_declined="<<canonical_stats_.attachment_declined<<" sessions="<<canonical_stats_.sessions<<" barriers="<<canonical_stats_.barriers<<" page_uploads="<<p.uploads<<" page_readbacks="<<p.readbacks<<" upload_calls="<<p.upload_calls<<" readback_calls="<<p.readback_calls<<" prepare_declined="<<canonical_stats_.prepare_declined<<" layout_declined="<<canonical_stats_.layout_declined<<" fallback_barriers="<<canonical_stats_.fallback_barriers<<" event_barriers="<<canonical_stats_.event_barriers<<" immediate_barriers="<<canonical_stats_.immediate_barriers<<" fault_barriers="<<canonical_stats_.fault_barriers<<" fallback_runs="<<canonical_stats_.fallback_runs<<" fallback_groups="<<canonical_stats_.fallback_groups<<" cost_declined="<<canonical_stats_.cost_declined<<" access_pages="<<canonical_stats_.access_pages<<" write_pages="<<canonical_stats_.write_pages<<" read_only_pages="<<canonical_stats_.read_only_pages<<" dirty_reused_pages="<<canonical_stats_.dirty_reused_pages<<" cold_candidates="<<canonical_stats_.cold_candidates<<" cold_physical_bytes="<<canonical_stats_.cold_physical_bytes<<" cold_compact_bytes="<<canonical_stats_.cold_compact_bytes<<" ram_clut_skips="<<canonical_stats_.ram_clut_skips<<" ram_clut_pending_skips="<<canonical_stats_.ram_clut_pending_skips<<'\n';std::cerr<<"GL canonical queued cold candidates="<<canonical_stats_.cold_queued_candidates<<" declined="<<canonical_stats_.cold_queued_declined<<'\n';std::cerr<<"GL canonical access histogram (1,4,16,64,128,256,512)=";for(auto n:canonical_stats_.access_histogram)std::cerr<<n<<',';std::cerr<<"\nGL canonical flush reasons (unspecified,event_end,event_fault,stall,command_fetch,transfer,clut,texture_barrier,immediate_command,end_signal_finish,budget,group_limit,source_hazard,scalar_draw)=";for(auto n:canonical_stats_.flush_reasons)std::cerr<<n<<',';std::cerr<<'\n';}if(gl_){for(unsigned prim=0;prim<7;++prim){const auto&counts=draw_work_stats_.calls[prim];if(std::all_of(counts.begin(),counts.end(),[](auto v){return v==0;}))continue;std::cerr<<"GL work primitive="<<prim<<" calls=";for(auto v:counts)std::cerr<<v<<',';std::cerr<<" candidate_pixels=";for(auto v:draw_work_stats_.candidate_pixels[prim])std::cerr<<v<<',';std::cerr<<'\n';}std::cerr<<"GL geometry first_plane_rejections="<<draw_work_stats_.first_plane_rejections<<'\n';std::cerr<<"GL nonempty state bits(texture,blend,stencil,depth,through)=";for(auto n:draw_work_stats_.nonempty_state)std::cerr<<n<<',';std::cerr<<'\n';}if(gl_batch_enabled_)std::cerr<<"GL batch queued="<<batch_stats_.queued<<" gpu_groups="<<batch_stats_.gpu_groups<<" gpu_logical_draws="<<batch_stats_.gpu_logical_draws<<" cpu_groups="<<batch_stats_.cpu_groups<<" cpu_logical_draws="<<batch_stats_.cpu_logical_draws<<" max_group="<<batch_stats_.max_group<<'\n';if(gl_batch_enabled_)std::cerr<<"GL batch empty_barriers_avoided="<<batch_stats_.empty_barriers_avoided<<'\n';if(texture_cache_enabled_)std::cerr<<"texture_cache hits="<<texture_cache_stats_.hits<<" misses="<<texture_cache_stats_.misses<<" bypasses="<<texture_cache_stats_.bypasses<<" decoded_texels="<<texture_cache_stats_.decoded_texels<<" batch_retained="<<texture_cache_stats_.batch_retained<<" batch_adopted="<<texture_cache_stats_.batch_adopted<<" palette_hits="<<texture_cache_stats_.palette_hits<<" palette_misses="<<texture_cache_stats_.palette_misses<<'\n';}
 void SoftwareGe::enable_gl_compute(std::uint64_t minimum_work,bool batching,bool resident,bool multistate,bool hardware,bool canonical,bool canonical_adaptive,bool canonical_ram_clut){if(canonical_ram_clut&&!canonical)throw std::invalid_argument("RAM CLUT overlap requires canonical mode");if(canonical_adaptive&&!canonical)throw std::invalid_argument("adaptive canonical requires canonical mode");if(multistate&&!resident)throw std::invalid_argument("GL multi-state requires residency");if(resident&&!batching)throw std::invalid_argument("GL residency requires batching");if(gl_)throw std::logic_error("GL compute already enabled");gl_=std::make_shared<GlComputeRaster>();gl_canonical_enabled_=canonical;gl_canonical_adaptive_=canonical_adaptive;gl_canonical_ram_clut_=canonical_ram_clut;if(hardware)gl_->enable_hardware();gl_minimum_work_=minimum_work;gl_batch_enabled_=batching;gl_resident_enabled_=resident;gl_multistate_enabled_=multistate;}
 void SoftwareGe::draw(psprecomp::GuestMemory&m,GeRegisters&r,unsigned prim,unsigned count){draw_impl(m,r,prim,count,{});}
 void SoftwareGe::draw_immediate(psprecomp::GuestMemory&m,const GeRegisters&source,unsigned prim,std::uint32_t flags,std::span<const GeImmediateVertex> v){
@@ -1163,6 +1200,8 @@ void SoftwareGe::draw_impl(psprecomp::GuestMemory&m,GeRegisters&r,unsigned prim,
         if(base<z_end&&zbase<color_end)unsupported("overlapping color/depth buffers");}
     Surface surf{m,base,pitch,format,bytes,mask,l,t,rr,bb,zbase,zpitch,zfunc,ztest,zwrite,{},!clear&&((r.data(0x22)&1)!=0),r.data(0xdb)&7,(r.data(0xdb)>>8)&255,r.data(0xdb)>>16,{},{},!clear&&((r.data(0x27)&1)!=0),r.data(0xd8)&3,r.data(0xd9),r.data(0xda),{}};
     surf.fast_raster=fast_raster_;
+    surf.row_worker_stats=&row_worker_stats_;
+    surf.row_pool=&row_pool_;
     DirectLease color_lease,depth_lease;
     std::array<DirectLease,8> texture_leases{};
     if(direct_edram_&&!gl_canonical_enabled_){
