@@ -28,6 +28,7 @@
 #include "psprecomp/common.hpp"
 #include "psprecomp/scheduled_profile.hpp"
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -279,5 +280,13 @@ int main(int argc,char**argv){try{
     if(!o.captures.empty())std::cout<<"timed_captures_requested="<<o.captures.size()<<" written="<<capture_index<<'\n';
     const auto fb=display->framebuffer();std::cout<<"scanout_sha256="<<psprecomp::sha256_bytes(rgba.data(),rgba.size())<<" nonblack_pixels="<<lit<<" framebuffer="<<psprecomp::hex32(fb.address)<<" stride="<<fb.stride<<" format="<<fb.format<<'\n';
     auto &reg=ge->registers();std::cout<<"ge_vertex="<<psprecomp::hex32(reg.vertex)<<" ge_index="<<psprecomp::hex32(reg.index)<<'\n';for(unsigned i=0;i<256;++i)if(reg.data(i))std::cout<<"ge_reg "<<psprecomp::hex32(reg.command[i])<<'\n';for(auto&[key,n]:rt.hle_histogram())std::cout<<"import_calls "<<key<<" "<<n<<'\n';
+    if(o.trace_services){
+        auto matrix=[&](const char *label,const auto &m){
+            std::cout<<"ge_matrix "<<label<<" written="<<psprecomp::hex32(m.written)<<" cursor="<<m.cursor<<" values=";
+            for(auto v:m.values)std::cout<<psprecomp::hex32(std::bit_cast<std::uint32_t>(v))<<",";
+            std::cout<<'\n';
+        };
+        matrix("world",reg.world);matrix("view",reg.view);matrix("projection",reg.projection);matrix("texture",reg.texture_matrix);
+    }
     return result==Scheduler::Result::Complete?0:result==Scheduler::Result::Budget?3:4;
 }catch(const std::exception&e){std::cerr<<"boot probe: "<<e.what()<<'\n';return 2;}}

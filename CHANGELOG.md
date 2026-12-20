@@ -2,6 +2,24 @@
 
 ## Unreleased — generic runtime compatibility
 
+- Lower Allegrex VFPU VSGN in static AOT, including forced target zero constants with abs/negate, source prefix lane behavior, signed NaN and zero/subnormal result semantics, destination saturation and masking, prefix consumption. Add independent synthetic pair/quad native fixture. Physical PSP exact arithmetic edge cases remain unverified.
+
+- Treat zero-reset GE matrix cells as real persistent values, not invalid until every slot has been uploaded. Preserve nonfinite validation, clipping, vertex and workload checks. Compare sparse writes against full uploads in the synthetic renderer, test zero transforms and zero bones, and retain explicit nonfinite rejection. Add optional final matrix masks/values to diagnostic service trace. Physical PSP reset/timing details remain unverified.
+
+- Discover fixed-address GNU/MIPS procedure entry points from valid non-loaded .pdr records, even in stripped ET_EXEC files. Validate descriptor bounds, record stride, register fields and executable address; no PRX relocation guesses. Expand synthetic static AOT fixture to execute a metadata-only indirect leaf thunk.
+
+- Implement partition-owned buffered message pipes, including create/delete/cancel/status and nonblocking FULL/ASAP send/receive with actual FIFO bytes, wraparound and UID enumeration. Blocking peer waits and callback variants remain unimplemented; physical firmware edge cases remain unverified.
+- Parse legacy 8-byte and modern 16-byte GE list argument descriptors, validate mapped signal stack and null context, track active-list stack ownership. Preserve the two hardware CALL register slots and explicit unsupported behavior for SIGNAL subroutines and non-null context save/restore. Add synthetic fixture coverage.
+
+- Fixed-address ELF automatic analysis uses consistent mapped executable sections when available, distinguishes read-only data in executable load segments, and discovers static aligned code pointers in allocated non-instruction sections. Retain segment and PRX relocation fallbacks; malformed or stripped section tables are not treated as authoritative.
+- Lower Allegrex MADD/MADDU/MSUB/MSUBU to signed or unsigned 32x32 products with modulo-2^64 HI:LO accumulation. Native synthetic AOT fixture covers fixed-ELF computed jumps, signed/unsigned products, wraparound and authentic register/memory results.
+
+- Add session-local impose OSD language and confirmation button mode, initialized from firmware configuration but independent of system parameters. Validate both setter values and optional output pointers before committing. Add native firmware fixture checks. Physical PSP exact invalid-argument and pointer behavior remains unverified.
+
+- Assign unique module UIDs at successful ELF/PRX mapping; use them for dynamic load identity, segment address lookup and scheduler thread-owner metadata. Add module address/current ID imports and synthetic multi-module, boundary, lifecycle and inheritance tests. Exact firmware allocation padding, aliased addresses and native lifecycle thread ownership remain unverified.
+
+- Model per-instance compiled SDK and compiler version metadata, including original, 3.70 and 3.80/3.90 setter NIDs and the SDK getter. Store exact guest values and test roundtrip, zero and runtime isolation. Version-dependent kernel policies and physical firmware edge cases are not yet modeled.
+
 - Optional persistent virtual memory-stick directories via `--ms0`, with protected-path validation, an exclusive advisory directory lock and isolated per-session storage by default.
 - Optional synchronous 2–4 host row workers for eligible large textured triangles and ordinary/projective sprites; validated source and target spans, serial fallback and exact modeled VRAM/observer differential tests.
 
@@ -53,3 +71,8 @@
 ### Known limitations
 
 Incomplete instruction/API/graphics/media semantics; experimental host ABI; Linux-focused verification; no universal game compatibility, stable SDK, physical GPU or full-speed certification. See [capabilities](docs/CAPABILITIES.md). No commercial assets or generated commercial code are included.
+
+### Incremental regression infrastructure (local development candidate)
+- Split translator link dependencies from execution-only runtime; reuse common object compilation and preserve static archive names and public ABI.
+- Optional ccache and Ninja compile pool; resource-aware staged build helper.
+- Same-path verified generic regression cache snapshot/restore and synthetic invalidation test. No existing regression tests removed.

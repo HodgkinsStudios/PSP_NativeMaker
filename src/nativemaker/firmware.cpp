@@ -15,6 +15,8 @@ bool Firmware::valid_parameter(unsigned id,std::int32_t value){switch(id){case 2
 Firmware::Firmware(std::shared_ptr<VirtualClock> c,FirmwareConfig cfg,std::shared_ptr<Scheduler> scheduler):clock_(std::move(c)),config_(std::move(cfg)),scheduler_(scheduler){
     if(!clock_||config_.nickname.size()>127||config_.nickname.find('\0')!=std::string::npos)throw std::invalid_argument("Invalid firmware config");
     for(unsigned i=0;i<config_.parameters.size();++i)if(!valid_parameter(i+2,config_.parameters[i]))throw std::invalid_argument("Invalid firmware system parameter");
+    impose_language_=static_cast<std::uint32_t>(config_.parameters[6]);
+    impose_button_=static_cast<std::uint32_t>(config_.parameters[7]);
     suspend_tick_=display_tick_=clock_->now();
 }
 bool Firmware::suspend_due()const noexcept{return !locks_&&config_.suspend_idle_us&&clock_->now()-suspend_tick_>=config_.suspend_idle_us;}
@@ -63,6 +65,20 @@ void Firmware::install_imports(psprecomp::Runtime&r,const std::shared_ptr<Firmwa
     add("sceUtility",0x34b78343u,[](auto&s,auto&r,auto&c){if(c.gpr[4]!=1)return invalid_id;auto n=std::bit_cast<std::int32_t>(c.gpr[6]);if(n<=0||static_cast<std::size_t>(n)<=s.config_.nickname.size())return too_long;auto p=c.gpr[5];if(!pointer(r,p,n,1))return bad_ptr;for(unsigned i=0;i<s.config_.nickname.size();++i)r.memory().store8(p+i,static_cast<unsigned char>(s.config_.nickname[i]));r.memory().zero(p+static_cast<unsigned>(s.config_.nickname.size()),n-s.config_.nickname.size());return 0u;});
     add("sceUtility",0xa5da2406u,[](auto&s,auto&r,auto&c){auto id=c.gpr[4],p=c.gpr[5];if(id<2||id>10)return invalid_id;if(!pointer(r,p,4))return bad_ptr;r.memory().store32(p,std::bit_cast<unsigned>(s.config_.parameters[id-2]));return 0u;});
     add("sceUtility",0x45c18506u,[](auto&s,auto&,auto&c){auto id=c.gpr[4];auto value=std::bit_cast<std::int32_t>(c.gpr[5]);if(id!=2&&id!=3)return invalid_id;if(!valid_parameter(id,value))return id==2?bad_channel:bad_arg;s.config_.parameters[id-2]=value;return 0u;});
+    // The impose OSD has session-local language and confirmation-button mode.
+    // Validate both values before changing either; zero output addresses are optional.
+    add("sceImpose",0x36aa6e91u,[](auto&s,auto&,auto&c){
+        const auto language=c.gpr[4],button=c.gpr[5];
+        if(language>11||button>1)return bad_arg;
+        s.impose_language_=language;s.impose_button_=button;return 0u;
+    });
+    add("sceImpose",0x24fd7bcfu,[](auto&s,auto&r,auto&c){
+        const auto lang=c.gpr[4],button=c.gpr[5];
+        if((lang&&!pointer(r,lang,4))||(button&&!pointer(r,button,4)))return bad_ptr;
+        if(lang)r.memory().store32(lang,s.impose_language_);
+        if(button)r.memory().store32(button,s.impose_button_);
+        return 0u;
+    });
     add("sceOpenPSID",0xc69bebceu,[](auto&s,auto&r,auto&c){auto p=c.gpr[4];if(!pointer(r,p,16,1))return bad_ptr;if(!s.config_.open_psid)return 0x80000004u;r.memory().copy_in(p,*s.config_.open_psid);return 0u;});
     // Debug general-purpose output is a void service. Store the output latch
     // per firmware instance; do not mutate a return register for a void call.

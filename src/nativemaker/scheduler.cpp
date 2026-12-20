@@ -43,7 +43,7 @@ void Scheduler::ready(Thread &t){t.state=State::Ready;t.order=++order_;t.wait=Wa
 void Scheduler::finish(Thread &t,bool remove,std::uint32_t status){
     if(!mutexes_.empty())for(const auto &[id,thread]:threads_)if(&thread==&t){for(auto &[mid,m]:mutexes_)if(m.owner==id){m.owner=0;m.count=0;}break;}
 if(t.direct){auto cancel=std::move(t.direct->cancel);t.direct.reset();if(cancel)cancel();}t.state=State::Dormant;t.wait=Wait::None;t.deadline.reset();t.remove=remove||t.auto_remove;t.suspended=false;t.callback_wait=false;t.callback_check=false;t.continuation.reset();t.external_poll={};t.exit_status=status;for(auto it=callbacks_.begin();it!=callbacks_.end();){auto owner=threads_.find(it->second.owner);if(owner!=threads_.end()&& &owner->second==&t)it=callbacks_.erase(it);else ++it;}if(current_&& &t==&threads_.at(current_)){dispatch_owner_=0;if(irq_owner_==current_){irq_owner_=0;irq_enabled_=true;}}}
-std::uint32_t Scheduler::adopt(const psprecomp::AllegrexContext &ctx,std::uint32_t priority){if(exited_||!prio(priority)||!rt_.has_function(ctx.pc))return bad_arg;auto id=rt_.uid_source()->allocate();if(!id)return no_mem;Thread t;t.ctx=ctx;t.priority=t.initial_priority=priority;t.initial_gp=ctx.gpr[28];t.entry=ctx.pc;ready(t);threads_.emplace(id,t);return id;}
+std::uint32_t Scheduler::adopt(const psprecomp::AllegrexContext &ctx,std::uint32_t priority){if(exited_||!prio(priority)||!rt_.has_function(ctx.pc))return bad_arg;auto id=rt_.uid_source()->allocate();if(!id)return no_mem;Thread t;t.ctx=ctx;t.priority=t.initial_priority=priority;t.initial_gp=ctx.gpr[28];t.entry=ctx.pc;t.module_uid=module_owner_resolver_?module_owner_resolver_(ctx.pc):0;ready(t);threads_.emplace(id,t);return id;}
 std::uint32_t Scheduler::adopt_entry(const psprecomp::AllegrexContext &ctx,std::uint32_t priority,Block stack,std::span<const std::uint8_t> args){
     if(!valid_stack(rt_,stack,args.size()))return bad_stack;
     const auto id=adopt(ctx,priority);if(id>=0x80000000u)return id;
@@ -59,6 +59,7 @@ std::uint32_t Scheduler::adopt_allocated_entry(const psprecomp::AllegrexContext 
     auto &t=threads_.at(id);t.stack=*uid;t.auto_remove=true;return id;
 }
 std::optional<psprecomp::AllegrexContext> Scheduler::context(std::uint32_t id) const {auto i=threads_.find(id);if(i==threads_.end())return {};return i->second.ctx;}
+std::uint32_t Scheduler::current_module_uid() const noexcept {auto i=threads_.find(current_);return i==threads_.end()?0:i->second.module_uid;}
 bool Scheduler::block(Thread &t,Wait w,std::uint32_t id,std::uint32_t value,std::uint32_t mode,std::uint32_t out,std::uint32_t timeout){
     if(!interrupts_enabled()||t.continuation||(timeout&&!ptr(rt_,timeout)))return false;
     t.state=State::Waiting;t.wait=w;t.target=id;t.value=value;t.mode=mode;t.out=out;t.timeout=timeout;t.order=++order_;
@@ -253,6 +254,42 @@ Scheduler::Result Scheduler::run(std::uint64_t slices,std::uint32_t blocks,std::
         t.ctx=rt_.cpu();current_=0;try{clock_->advance(micros);}catch(const std::exception &e){rt_.stop(e.what());return Result::Fault;}t.run_time+=micros;if(t.state==State::Running){if(t.continuation){t.state=State::Ready;t.order=++order_;}else ready(t);}
     }return Result::Budget;
 }
+// Buffered message pipes use partition-owned guest RAM and a circular byte
+// queue. These nonblocking operations never schedule a synthetic peer.
+std::uint32_t Scheduler::try_pipe(std::uint32_t id,std::uint32_t data,std::uint32_t size,
+                                  std::uint32_t mode,std::uint32_t result,bool send){
+    constexpr std::uint32_t unknown=0x8002019eu,full=0x800201b3u,empty=0x800201b4u;
+    if(mode>1)return 0x80020195u;
+    auto &mem=rt_.memory();
+    if((size&0x80000000u)||(size&&(!data||!mem.contains(data,size)))||(result&&!ptr(rt_,result)))return bad_ptr;
+    auto it=pipes_.find(id);if(it==pipes_.end())return unknown;
+    auto &p=it->second;
+    if(!size){if(result)mem.store32(result,0);return 0;}
+    if(!p.capacity){if(mode==1&&result)mem.store32(result,0);return send?full:empty;}
+    if(size>p.capacity)return 0x800201bcu;
+    const auto available=send?p.capacity-p.used:p.used;
+    if(!available||(send&&mode==0&&size>available))return send?full:empty;
+    const auto count=std::min(size,available);
+    const auto offset=send?(p.read_offset+p.used)%p.capacity:p.read_offset;
+    const auto first=std::min(count,p.capacity-offset);
+    std::vector<std::uint8_t> bytes(count);
+    auto before=std::span(bytes).first(first),after=std::span(bytes).subspan(first);
+    if(send){
+        mem.copy_out(data,bytes);mem.copy_in(p.address+offset,before);
+        if(!after.empty())mem.copy_in(p.address,after);
+        p.used+=count;
+    }else{
+        mem.copy_out(p.address+offset,before);
+        if(!after.empty())mem.copy_out(p.address,after);
+        mem.copy_in(data,bytes);p.read_offset=(p.read_offset+count)%p.capacity;p.used-=count;
+    }
+    // FULL receive polls may consume available bytes but still report EMPTY
+    // if the whole requested span was not available (reference HLE behavior).
+    if(!send&&mode==0&&count!=size)return empty;
+    if(result)mem.store32(result,count);
+    return 0;
+}
+
 void Scheduler::install_imports(const std::shared_ptr<Scheduler> &s){
     rt_.register_hle("LoadExecForUser",0x4AC57943u,[s](auto &,auto &c){
         if(!s->current_||s->in_interrupt()){c.set_gpr(2,0x800201a7u);return;}
@@ -319,6 +356,54 @@ void Scheduler::install_imports(const std::shared_ptr<Scheduler> &s){
         auto i=s.mutexes_.find(c.gpr[4]);if(i==s.mutexes_.end()){c.set_gpr(2,0x800201c3u);return;}const auto &m=i->second;
         std::array<std::uint8_t,56> b{};word(b,0,b.size());std::copy(m.name.begin(),m.name.end(),b.begin()+4);word(b,36,m.attr);word(b,40,m.initial);word(b,44,m.count);word(b,48,m.owner?m.owner:0xffffffffu);word(b,52,s.count_waiters(Wait::Mutex,c.gpr[4]));c.set_gpr(2,write_status(r,c.gpr[5],b));
     });
+    // Nonblocking buffered message pipes; ordinary kernel UID and partition
+    // ownership. Blocking Send/Receive and CB variants stay unregistered.
+    add(0x7c0dc2a0u,[](auto&s,auto&r,auto&c){
+        const auto name=c.gpr[4],partition=c.gpr[5],attr=c.gpr[6],size=c.gpr[7];
+        const auto opt=r.guest_arg(c,4);
+        if(!name||!name_ok(r,name)||!opt){c.set_gpr(2,name?bad_ptr:no_mem);return;}
+        if(partition<1||partition>6){c.set_gpr(2,bad_arg);return;}
+        if(partition!=2){c.set_gpr(2,0x800200d1u);return;}
+        if(attr&~0x51ffu){c.set_gpr(2,bad_attr);return;}
+        if(*opt){if(!ptr(r,*opt)){c.set_gpr(2,bad_ptr);return;}if(r.memory().load32(*opt)!=4u){c.set_gpr(2,0x800201bcu);return;}}
+        if(size&0x80000000u){c.set_gpr(2,0x800201bcu);return;}
+        std::uint32_t allocation=0,address=0;
+        if(size){
+            auto a=s.stacks_->allocate(size,(attr&0x4000u)?Allocation::High:Allocation::Low,0,BlockOwner::MessagePipe);
+            if(!a){c.set_gpr(2,no_mem);return;}allocation=*a;
+            auto b=s.stacks_->block(allocation,BlockOwner::MessagePipe);
+            if(!b||!r.memory().contains(b->address,size)){s.stacks_->release(allocation,BlockOwner::MessagePipe);c.set_gpr(2,no_mem);return;}
+            address=b->address;
+        }
+        const auto id=r.uid_source()->allocate();
+        if(!id){if(allocation)s.stacks_->release(allocation,BlockOwner::MessagePipe);c.set_gpr(2,no_mem);return;}
+        try{s.pipes_.emplace(id,MessagePipe{attr,size,address,allocation,0,0,read_name(r,name)});}
+        catch(...){if(allocation)s.stacks_->release(allocation,BlockOwner::MessagePipe);throw;}
+        c.set_gpr(2,id);
+    });
+    auto poll_pipe=[](auto&s,auto&r,auto&c,bool send){
+        auto out=r.guest_arg(c,4);if(!out){c.set_gpr(2,bad_ptr);return;}
+        c.set_gpr(2,s.try_pipe(c.gpr[4],c.gpr[5],c.gpr[6],c.gpr[7],*out,send));
+    };
+    add(0x884c9f90u,[poll_pipe](auto&s,auto&r,auto&c){poll_pipe(s,r,c,true);});
+    add(0xdf52098fu,[poll_pipe](auto&s,auto&r,auto&c){poll_pipe(s,r,c,false);});
+    add(0xf0b7da1cu,[](auto&s,auto&,auto&c){
+        auto it=s.pipes_.find(c.gpr[4]);if(it==s.pipes_.end()){c.set_gpr(2,0x8002019eu);return;}
+        if(it->second.allocation&&!s.stacks_->release(it->second.allocation,BlockOwner::MessagePipe))throw std::logic_error("Msgpipe backing lost");
+        s.pipes_.erase(it);c.set_gpr(2,0);
+    });
+    add(0x33be4024u,[](auto&s,auto&r,auto&c){
+        auto it=s.pipes_.find(c.gpr[4]);if(it==s.pipes_.end()){c.set_gpr(2,0x8002019eu);return;}
+        const auto &p=it->second;
+        std::array<std::uint8_t,56> b{};word(b,0,b.size());std::copy(p.name.begin(),p.name.end(),b.begin()+4);
+        word(b,36,p.attr);word(b,40,p.capacity);word(b,44,p.capacity-p.used);
+        c.set_gpr(2,write_status(r,c.gpr[5],b));
+    });
+    add(0x349b864du,[](auto&s,auto&r,auto&c){
+        auto it=s.pipes_.find(c.gpr[4]);if(it==s.pipes_.end()){c.set_gpr(2,0x8002019eu);return;}
+        auto a=c.gpr[5],b=c.gpr[6];if((a&&!ptr(r,a))||(b&&!ptr(r,b))){c.set_gpr(2,bad_ptr);return;}
+        it->second.used=it->second.read_offset=0;if(a)r.memory().store32(a,0);if(b)r.memory().store32(b,0);c.set_gpr(2,0);
+    });
     // Fixed-length pools: partition-owned backing, distinct UID, native wait continuations.
     add(0xC07BB470u,[](auto &s,auto &r,auto &c){
         auto name=c.gpr[4],partition=c.gpr[5],attr=c.gpr[6],size=c.gpr[7];
@@ -362,10 +447,10 @@ void Scheduler::install_imports(const std::shared_ptr<Scheduler> &s){
     });
     add(0x94416130u,[](auto &s,auto &r,auto &c){
         auto type=c.gpr[4],buf=c.gpr[5],capacity=c.gpr[6],out=c.gpr[7];if(capacity>0x3fffffffu||(capacity&&(!buf||(buf&3)||!r.memory().contains(buf,std::uint64_t(capacity)*4)))||(out&&!ptr(r,out))){c.set_gpr(2,bad_ptr);return;}
-        std::vector<std::uint32_t> ids;if(type==2||type==3)ids=s.sync_->ids(type);else if(type==12){for(const auto &[id,m]:s.mutexes_)ids.push_back(id);}else if(type==6){for(const auto &[id,p]:s.pools_)ids.push_back(id);}else if(type==8){for(const auto &[id,cb]:s.callbacks_)ids.push_back(id);}else if(type==1||(type>=64&&type<=67)){for(const auto &[id,t]:s.threads_){if(t.remove)continue;const auto state=t.continuation?t.continuation->state:t.state;if(type==1||(type==64&&state==State::Waiting&&t.wait==Wait::Sleep)||(type==65&&state==State::Waiting&&t.wait==Wait::Delay)||(type==66&&t.suspended)||(type==67&&state==State::Dormant))ids.push_back(id);}}else {c.set_gpr(2,0x800201bbu);return;}
+        std::vector<std::uint32_t> ids;if(type==2||type==3)ids=s.sync_->ids(type);else if(type==12){for(const auto &[id,m]:s.mutexes_)ids.push_back(id);}else if(type==6){for(const auto &[id,p]:s.pools_)ids.push_back(id);}else if(type==7){for(const auto &[id,p]:s.pipes_)ids.push_back(id);}else if(type==8){for(const auto &[id,cb]:s.callbacks_)ids.push_back(id);}else if(type==1||(type>=64&&type<=67)){for(const auto &[id,t]:s.threads_){if(t.remove)continue;const auto state=t.continuation?t.continuation->state:t.state;if(type==1||(type==64&&state==State::Waiting&&t.wait==Wait::Sleep)||(type==65&&state==State::Waiting&&t.wait==Wait::Delay)||(type==66&&t.suspended)||(type==67&&state==State::Dormant))ids.push_back(id);}}else {c.set_gpr(2,0x800201bbu);return;}
         auto n=std::min<std::size_t>(capacity,ids.size());for(std::size_t j=0;j<n;++j)r.memory().store32(buf+static_cast<std::uint32_t>(j*4),ids[j]);if(out)r.memory().store32(out,static_cast<std::uint32_t>(ids.size()));c.set_gpr(2,static_cast<std::uint32_t>(n));
     });
-    add(0x57CF62DDu,[](auto &s,auto &,auto &c){auto id=c.gpr[4];auto i=s.threads_.find(id);std::uint32_t type=(i!=s.threads_.end()&&!i->second.remove)?1:s.callbacks_.contains(id)?8:s.mutexes_.contains(id)?12:s.pools_.contains(id)?6:s.sync_->id_type(id);c.set_gpr(2,type?type:bad_arg);});
+    add(0x57CF62DDu,[](auto &s,auto &,auto &c){auto id=c.gpr[4];auto i=s.threads_.find(id);std::uint32_t type=(i!=s.threads_.end()&&!i->second.remove)?1:s.callbacks_.contains(id)?8:s.mutexes_.contains(id)?12:s.pools_.contains(id)?6:s.pipes_.contains(id)?7:s.sync_->id_type(id);c.set_gpr(2,type?type:bad_arg);});
     add(0xFCCFAD26u,[](auto &s,auto &,auto &c){auto i=s.threads_.find(c.gpr[4]?c.gpr[4]:s.current_);if(i==s.threads_.end()||i->second.remove){c.set_gpr(2,unknown);return;}c.set_gpr(2,i->second.wakes);i->second.wakes=0;});
     add(0x2C34E053u,[](auto &s,auto &,auto &c){auto i=s.threads_.find(c.gpr[4]);if(i==s.threads_.end()||i->second.remove){c.set_gpr(2,unknown);return;}auto &t=i->second;if(t.state!=State::Waiting&&(!t.continuation||t.continuation->state!=State::Waiting)){c.set_gpr(2,0x800201a6);return;}s.wake(t,0x800201aa);c.set_gpr(2,0);});
     add(0xEA748E31u,[](auto &s,auto &,auto &c){if((c.gpr[4]|c.gpr[5])&~0x4000u){c.set_gpr(2,bad_attr);return;}auto &t=s.threads_.at(s.current_);t.attr=(t.attr&~c.gpr[4])|c.gpr[5];c.set_gpr(2,0);});
@@ -397,7 +482,7 @@ void Scheduler::install_imports(const std::shared_ptr<Scheduler> &s){
     add(0x3AD58B8Cu,[](auto &s,auto &,auto &c){c.set_gpr(2,s.dispatch_owner_?0:1);s.dispatch_owner_=s.current_;});
     add(0x27E22EC2u,[](auto &s,auto &,auto &c){s.dispatch_owner_=c.gpr[4]?0:s.current_;c.set_gpr(2,0);});
     add(0x293B45B8u,[](auto &s,auto &,auto &c){c.set_gpr(2,s.current_);});
-    add(0x446D8DE6u,[](auto &s,auto &r,auto &c){auto a=r.guest_arg(c,4),opt=r.guest_arg(c,5);if(!a||!opt){c.set_gpr(2,bad_ptr);return;}auto attr=*a;if(*opt||attr&~(0x80004000u|no_fill_stack|clear_stack|low_stack)){c.set_gpr(2,bad_attr);return;}if(!prio(c.gpr[6])){c.set_gpr(2,bad_prio);return;}if(c.gpr[7]<512||c.gpr[7]>0x1000000){c.set_gpr(2,bad_stack);return;}if(!name_ok(r,c.gpr[4])||!r.has_function(c.gpr[5])){c.set_gpr(2,bad_arg);return;}auto stack=s.stacks_->allocate(c.gpr[7],(attr&low_stack)?Allocation::Low:Allocation::High,0,BlockOwner::ThreadStack);if(!stack){c.set_gpr(2,no_mem);return;}auto id=r.uid_source()->allocate();if(!id){s.stacks_->release(*stack,BlockOwner::ThreadStack);c.set_gpr(2,no_mem);return;}Thread t;t.stack=*stack;t.entry=c.gpr[5];t.priority=t.initial_priority=c.gpr[6];t.initial_gp=t.ctx.gpr[28]=c.gpr[28];t.attr=attr|0x80000000u;t.name=read_name(r,c.gpr[4]);s.threads_.emplace(id,t);c.set_gpr(2,id);});
+    add(0x446D8DE6u,[](auto &s,auto &r,auto &c){auto a=r.guest_arg(c,4),opt=r.guest_arg(c,5);if(!a||!opt){c.set_gpr(2,bad_ptr);return;}auto attr=*a;if(*opt||attr&~(0x80004000u|no_fill_stack|clear_stack|low_stack)){c.set_gpr(2,bad_attr);return;}if(!prio(c.gpr[6])){c.set_gpr(2,bad_prio);return;}if(c.gpr[7]<512||c.gpr[7]>0x1000000){c.set_gpr(2,bad_stack);return;}if(!name_ok(r,c.gpr[4])||!r.has_function(c.gpr[5])){c.set_gpr(2,bad_arg);return;}auto stack=s.stacks_->allocate(c.gpr[7],(attr&low_stack)?Allocation::Low:Allocation::High,0,BlockOwner::ThreadStack);if(!stack){c.set_gpr(2,no_mem);return;}auto id=r.uid_source()->allocate();if(!id){s.stacks_->release(*stack,BlockOwner::ThreadStack);c.set_gpr(2,no_mem);return;}Thread t;t.stack=*stack;t.entry=c.gpr[5];t.module_uid=s.current_module_uid();t.priority=t.initial_priority=c.gpr[6];t.initial_gp=t.ctx.gpr[28]=c.gpr[28];t.attr=attr|0x80000000u;t.name=read_name(r,c.gpr[4]);s.threads_.emplace(id,t);c.set_gpr(2,id);});
     add(0xF475845Du,[](auto &s,auto &r,auto &c){auto i=s.threads_.find(c.gpr[4]);if(i==s.threads_.end()){c.set_gpr(2,unknown);return;}auto &t=i->second;if(t.state!=State::Dormant||t.remove){c.set_gpr(2,not_dormant);return;}auto b=s.stacks_->block(t.stack,BlockOwner::ThreadStack);auto raw_n=c.gpr[5],src=c.gpr[6];auto n=src?raw_n:0u;if((raw_n&0x80000000u)||!b||!valid_stack(r,*b,n)||(n&&!r.memory().contains(src,n))){c.set_gpr(2,bad_arg);return;}std::vector<std::uint8_t> data(n);for(std::uint32_t j=0;j<n;++j)data[j]=r.memory().load8(src+j);auto gp=t.initial_gp;t.priority=t.initial_priority;t.run_time=0;t.releases=0;t.ctx={};t.ctx.pc=t.entry;t.ctx.gpr[28]=gp;prepare_stack(r,t.ctx,*b,i->first,data,t.attr);t.wakes=0;t.suspended=false;t.exit_status=not_dormant;s.ready(t);c.set_gpr(2,0);});
     add(0xAA73C935u,[](auto &s,auto &,auto &c){s.finish(s.threads_.at(s.current_),false,c.gpr[4]);c.set_gpr(2,c.gpr[4]);});
     add(0x809CE29Bu,[](auto &s,auto &,auto &c){s.finish(s.threads_.at(s.current_),true,c.gpr[4]);c.set_gpr(2,c.gpr[4]);});

@@ -7,7 +7,7 @@ namespace psp_nativemaker {
 struct ModuleRange { std::uint32_t begin, end, flags; };
 struct LoadedModule {
     std::string id, sha256;
-    std::uint32_t entry{}, load_base{}, gp{};
+    std::uint32_t entry{}, load_base{}, gp{}, uid{};
     bool has_module_info{};
     std::vector<ModuleRange> ranges;
     std::vector<psprecomp::PspImport> imports;
@@ -32,6 +32,8 @@ public:
     // Missing imports prevent installation by default. Ambiguity/invalid AOT is
     // always fatal to installation. A failed attempt leaves previous routes intact.
     LinkReport link_imports(bool allow_missing=false);
+    // Exact loaded segment ownership, excluding reserved/catalog-only RAM.
+    std::uint32_t module_uid_by_address(std::uint32_t address) const noexcept;
     const std::vector<LoadedModule> &modules() const noexcept {return modules_;}
 private:
     friend class NativeModuleManager;

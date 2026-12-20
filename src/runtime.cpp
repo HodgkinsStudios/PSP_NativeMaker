@@ -1,6 +1,7 @@
 #include "psprecomp/runtime.hpp"
 #include "psprecomp/common.hpp"
 #include "psprecomp/scheduled_profile.hpp"
+#include "runtime_diagnostics_state.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19,14 +20,10 @@ namespace psprecomp {
 // than returning to the production fast path later in the process.
 bool g_runtime_chain_observers_active = false;
 std::uint64_t g_runtime_starvation_interval_fast = 0u;
-std::uint64_t g_runtime_thread_switch_generation_fast = 0u;
 
 namespace {
 using RuntimePostImportHook = void (*)(Runtime &, AllegrexContext &);
 RuntimePostImportHook g_post_import_hook = nullptr;
-std::int32_t g_runtime_thread_uid = -1;
-std::array<char, 64> g_runtime_thread_name{};
-std::uint32_t g_runtime_dispatch_pc = 0u;
 RuntimeHeartbeatHook g_heartbeat_hook = nullptr;
 std::uint64_t g_heartbeat_interval = 0u;
 RuntimeStarvationHook g_starvation_hook = nullptr;
@@ -112,29 +109,6 @@ void set_runtime_post_chained_call_hook(RuntimePostChainedCallHook hook) noexcep
 }
 
 void set_runtime_post_import_hook(RuntimePostImportHook hook) noexcept { g_post_import_hook = hook; }
-void set_runtime_thread_identity(std::int32_t uid, const std::string &name) noexcept {
-    if (uid != g_runtime_thread_uid) ++g_runtime_thread_switch_generation_fast;
-    g_runtime_thread_uid = uid;
-    g_runtime_thread_name.fill('\0');
-    const std::size_t count = std::min(name.size(), g_runtime_thread_name.size() - 1u);
-    std::memcpy(g_runtime_thread_name.data(), name.data(), count);
-}
-std::int32_t runtime_thread_uid() noexcept { return g_runtime_thread_uid; }
-const char *runtime_thread_name() noexcept { return g_runtime_thread_name.data(); }
-std::uint32_t runtime_dispatch_pc() noexcept { return g_runtime_dispatch_pc; }
-RuntimeExecutionContextToken capture_runtime_execution_context() noexcept {
-    return RuntimeExecutionContextToken{g_runtime_thread_uid, g_runtime_thread_switch_generation_fast};
-}
-bool runtime_execution_context_matches(RuntimeExecutionContextToken token) noexcept {
-    return token.thread_uid == g_runtime_thread_uid &&
-           token.switch_generation == g_runtime_thread_switch_generation_fast;
-}
-std::uint64_t runtime_thread_switch_generation() noexcept {
-    return g_runtime_thread_switch_generation_fast;
-}
-bool runtime_thread_switch_generation_matches(std::uint64_t generation) noexcept {
-    return generation == g_runtime_thread_switch_generation_fast;
-}
 
 Runtime::Runtime(std::uint32_t ram_size) : memory_(ram_size) {
     // Most commercial PSP titles use a few hundred import stubs. Seed a small

@@ -14,6 +14,15 @@ using namespace psp_nativemaker;
 void check(bool b,const char *s){if(!b)throw std::runtime_error(s);}
 int main(){try{
     psprecomp::Runtime a,b;auto p=install_user_partition(a,0x08810000,0x08820000);auto s=install_sync_objects(a),t=install_sync_objects(b);
+    auto other_partition=install_user_partition(b,0x08810000,0x08820000);
+    auto version_call=[](psprecomp::Runtime &r,std::uint32_t nid,std::uint32_t value=0){auto &c=r.cpu();c.set_gpr(4,value);r.invoke_import("SysMemUserForUser",nid,c);return c.gpr[2];};
+    check(!p->compiled_sdk_version()&&!p->compiler_version()&&version_call(a,0xFC114573)==0,"unset toolchain metadata");
+    for(auto [nid,value]:std::array<std::pair<std::uint32_t,std::uint32_t>,4>{{{0x7591C7DBu,0x03060010u},{0x342061E5u,0x03070001u},{0x315AD3A0u,0x03090002u},{0x315AD3A0u,0x12345678u}}}){
+        check(version_call(a,nid,value)==0&&p->compiled_sdk_version()==value&&version_call(a,0xFC114573)==value,"SDK setter and guest getter roundtrip");
+    }
+    check(version_call(a,0xF77D77CB,0x04030102)==0&&p->compiler_version()==0x04030102&&version_call(a,0xFC114573)==0x12345678,"compiler metadata independent of SDK");
+    check(version_call(b,0xFC114573)==0&&!other_partition->compiled_sdk_version()&&!other_partition->compiler_version(),"metadata isolated by runtime");
+    check(version_call(a,0x315AD3A0,0)==0&&p->compiled_sdk_version().has_value()&&version_call(a,0xFC114573)==0,"explicit zero recorded");
     auto block=*p->allocate(256,Allocation::Low);auto sem=s->create_sema(0,1,3),ev=s->create_event(0,5);
     check(block!=sem&&sem!=ev&&ev!=block,"UID domains");check(t->poll(sem,1)==0x80020199,"runtime isolation");
     check(s->poll(sem,1)==0&&s->poll(sem,1)==0x800201ad,"semaphore depletion");check(s->signal(sem,3)==0&&s->signal(sem,1)==0x800201ae,"semaphore overflow atomic");check(s->poll(sem,3)==0,"semaphore preserved after overflow");check(s->poll(sem,0)==0x800201bd&&s->signal(sem,-1)==0x800201bd,"invalid semaphore count");

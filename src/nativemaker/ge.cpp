@@ -35,12 +35,30 @@ Ge::Ge(psprecomp::Runtime &r,std::shared_ptr<VirtualClock> c,std::shared_ptr<Sch
 bool Ge::valid(std::uint32_t a)const{return !(a&3)&&rt_.memory().contains(a,4);}
 std::uint32_t Ge::enqueue(std::uint32_t pc,std::uint32_t stall,std::uint32_t cb,std::uint32_t args,bool head){
     pc&=0xfffffff;stall&=0xfffffff;if(!valid(pc)||(stall&&!valid(stall)))return invalid_pointer;
-    if(args)return unsupported;
+    std::uint32_t stack=0,count=0;
+    if(args){
+        auto &m=rt_.memory();
+        if((args&3u)||!m.contains(args,8))return invalid_pointer;
+        const auto size=m.load32(args),context=m.load32(args+4);
+        if(size<8)return 0x80000104u;
+        if(context){if((context&3u)||!m.contains(context,2048))return invalid_pointer;return unsupported;}
+        if(size>=16){
+            if(!m.contains(args,16))return invalid_pointer;
+            count=m.load32(args+8);stack=m.load32(args+12);
+            if(count>=256)return 0x80000104u;
+            if((stack&3u)||(count&&(!stack||!m.contains(stack,std::size_t(count)*32))))return invalid_pointer;
+            stack=psprecomp::GuestMemory::canonical(stack);
+            // Hardware CALL keeps its two register slots. The guest stack
+            // is for signal subroutine commands (which still fault explicitly).
+            // Track its reservation and prevent sharing with an active list.
+            for(auto id:queue_){const auto &other=lists_.at(id);if(stack&&other.started&&other.signal_stack==stack)return busy;}
+        }
+    }
     if(cb!=0xffffffffu&&(cb>=callbacks_.size()||!callbacks_[cb]))return invalid_id;
     if(head&&!queue_.empty()&&!paused_)return busy;
     if(queue_.size()>=64||next_id_==0x7fffffffu)return busy;
     while(lists_.size()>=64){auto it=std::find_if(lists_.begin(),lists_.end(),[](auto &p){return p.second.status==complete;});if(it==lists_.end())return busy;lists_.erase(it);}
-    auto id=next_id_++;auto &l=lists_.emplace(id,List{pc,stall}).first->second;l.cb=cb;if(cb!=0xffffffffu)l.cb_generation=callbacks_[cb]->generation;if(head)queue_.push_front(id);else queue_.push_back(id);
+    auto id=next_id_++;auto &l=lists_.emplace(id,List{pc,stall}).first->second;l.cb=cb;l.signal_stack=stack;l.signal_stack_count=count;if(cb!=0xffffffffu)l.cb_generation=callbacks_[cb]->generation;if(head)queue_.push_front(id);else queue_.push_back(id);
     arm();return id;
 }
 std::uint32_t Ge::update(std::uint32_t id,std::uint32_t stall){auto i=lists_.find(id);if(i==lists_.end())return invalid_id;if(i->second.status==complete)return busy;stall&=0xfffffff;if(stall&&!valid(stall))return invalid_pointer;i->second.stall=stall;if(i->second.status==Status::Stalled&&stall!=i->second.pc)i->second.status=Status::Drawing;arm();return 0;}
@@ -94,7 +112,7 @@ void Ge::process(){
 }
 GeFlushReason Ge::process_commands(bool batch){
     if(paused_||finish_handler_||queue_.empty())return GeFlushReason::EventEnd;
-    auto id=queue_.front();auto &l=lists_.at(id);if(l.awaiting_finish)return GeFlushReason::EventEnd;auto &m=rt_.memory();l.status=Status::Drawing;
+    auto id=queue_.front();auto &l=lists_.at(id);if(l.awaiting_finish)return GeFlushReason::EventEnd;auto &m=rt_.memory();l.status=Status::Drawing;l.started=true;
     for(unsigned budget=0;budget<64;++budget){
         if(l.stall&&l.pc==l.stall){l.status=Status::Stalled;return GeFlushReason::Stall;}
         if(!valid(l.pc))throw std::runtime_error("GE invalid command address "+psprecomp::hex32(l.pc));
@@ -144,8 +162,8 @@ GeFlushReason Ge::process_commands(bool batch){
         case 0x10:case 0x12:case 0x15:case 0x16:break;
         case 0x13:regs_.offset=d<<8;break;
         case 0x14:regs_.offset=pc;break;
-        // Float24 matrix streams. Track written slots rather than inventing
-        // identity matrices when a caller has not initialized the GE state.
+        // Float24 matrix streams; track actual writes as provenance. Reset
+        // values are zero, and unwritten cells retain that state.
         case 0x2a:if(d>=96)error("bone matrix index out of range");regs_.bone_cursor=d;break;
         case 0x2b:{auto i=regs_.bone_cursor;if(i>=96)error("bone matrix stream overflow");auto &bone=regs_.bones[i/12];bone.values[i%12]=std::bit_cast<float>(d<<8);bone.written|=1u<<(i%12);regs_.bone_cursor=i+1;break;}
         // Retain documented state even when the current draw does not use it.

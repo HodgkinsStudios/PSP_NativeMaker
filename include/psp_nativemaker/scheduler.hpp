@@ -26,6 +26,10 @@ public:
     void install_imports(const std::shared_ptr<Scheduler> &);
     std::optional<psprecomp::AllegrexContext> context(std::uint32_t id) const;
     std::uint32_t current() const noexcept {return current_;}
+    // Owner of host-adopted threads is the loaded entry module; guest-created
+    // threads inherit their creating thread's owner (not the currently executing PC).
+    void set_module_owner_resolver(std::function<std::uint32_t(std::uint32_t)> resolver){module_owner_resolver_=std::move(resolver);}
+    std::uint32_t current_module_uid() const noexcept;
     // Host diagnostics only; snapshots are copies, valid at dispatch boundaries.
     struct ThreadSnapshot {
         std::uint32_t id{},pc{},entry{},priority{},wait_target{};
@@ -77,13 +81,21 @@ private:
     std::map<std::uint32_t,Mutex> mutexes_;
     struct FixedPool {std::uint32_t attr,block_size,stride,address,allocation;std::array<std::uint8_t,32> name;std::vector<bool> used;std::uint32_t free_count;};
     std::map<std::uint32_t,FixedPool> pools_;
+    struct MessagePipe {
+        std::uint32_t attr,capacity,address,allocation,read_offset{},used{};
+        std::array<std::uint8_t,32> name;
+    };
+    std::map<std::uint32_t,MessagePipe> pipes_;
+    std::uint32_t try_pipe(std::uint32_t id,std::uint32_t data,std::uint32_t size,
+                           std::uint32_t mode,std::uint32_t result,bool send);
     std::uint32_t acquire_fpl(std::uint32_t id,std::uint32_t out);
     std::uint32_t acquire_mutex(std::uint32_t id,std::uint32_t count,std::uint32_t owner);
     struct Callback { std::uint32_t owner{},entry{},gp{},common{},count{},arg{}; std::array<std::uint8_t,32> name{}; };
     struct Continuation { psprecomp::AllegrexContext ctx; State state; std::uint64_t order; std::uint32_t callback; };
     struct DirectContinuation {NativeCall call;NativeCallComplete complete;std::function<void()> cancel;std::optional<psprecomp::AllegrexContext> caller;};
-    struct Thread { psprecomp::AllegrexContext ctx{}; State state=State::Dormant; std::uint32_t entry{},priority{},stack{},wakes{},initial_priority{},initial_gp{},attr=0x80000000u,releases{}; std::array<std::uint8_t,32> name{}; std::uint64_t run_time{}; std::uint64_t order{}; Wait wait=Wait::None; std::uint32_t target{},value{},mode{},out{},timeout{}; std::optional<std::uint64_t> deadline; bool remove{},auto_remove{},suspended{},callback_wait{},callback_check{}; std::optional<Continuation> continuation; std::optional<DirectContinuation> direct; ExternalPoll external_poll; std::uint32_t exit_status=0x800201a2; };
+    struct Thread { psprecomp::AllegrexContext ctx{}; State state=State::Dormant; std::uint32_t entry{},module_uid{},priority{},stack{},wakes{},initial_priority{},initial_gp{},attr=0x80000000u,releases{}; std::array<std::uint8_t,32> name{}; std::uint64_t run_time{}; std::uint64_t order{}; Wait wait=Wait::None; std::uint32_t target{},value{},mode{},out{},timeout{}; std::optional<std::uint64_t> deadline; bool remove{},auto_remove{},suspended{},callback_wait{},callback_check{}; std::optional<Continuation> continuation; std::optional<DirectContinuation> direct; ExternalPoll external_poll; std::uint32_t exit_status=0x800201a2; };
     psprecomp::Runtime &rt_; std::shared_ptr<VirtualClock> clock_; std::shared_ptr<SyncObjects> sync_; std::shared_ptr<Partition> stacks_; std::map<std::uint32_t,Thread> threads_; std::uint32_t current_{}; std::uint64_t order_{}; std::uint32_t dispatch_owner_{}; std::map<std::uint32_t,Callback> callbacks_;
+    std::function<std::uint32_t(std::uint32_t)> module_owner_resolver_;
     struct Event {EventAction action;bool passive{};};
     std::map<std::tuple<std::uint64_t,std::uint32_t,std::uint64_t>,Event> events_;
     std::uint64_t event_token_{}; bool running_{}; bool exited_{}; std::uint32_t exit_callback_{};

@@ -56,7 +56,7 @@ public:
 private:
     struct Return {std::uint32_t pc,offset;};
     struct Callback {std::uint32_t signal{},signal_arg{},finish{},finish_arg{},gp{};std::uint64_t generation{};};
-    struct List {std::uint32_t pc,stall;Status status=Status::Queued;std::array<Return,2> stack{};unsigned depth{};bool finished{},signaled{},awaiting_finish{};std::uint32_t token{},cb=0xffffffffu;std::uint64_t cb_generation{};
+    struct List {std::uint32_t pc,stall;Status status=Status::Queued;std::array<Return,2> stack{};unsigned depth{};std::uint32_t signal_stack{},signal_stack_count{};bool started{};bool finished{},signaled{},awaiting_finish{};std::uint32_t token{},cb=0xffffffffu;std::uint64_t cb_generation{};
         unsigned imm_prim=7,imm_pending{},imm_total{};std::uint32_t imm_flags{};std::array<GeImmediateVertex,3> imm{};
     };
     psprecomp::Runtime &rt_;std::shared_ptr<VirtualClock> clock_;std::weak_ptr<Scheduler> scheduler_;

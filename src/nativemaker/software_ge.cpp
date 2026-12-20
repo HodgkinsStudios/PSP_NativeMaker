@@ -834,14 +834,17 @@ struct Transform {
     struct ShadeAxis {Vec3 location{};bool positional{},specular{};};
     std::array<ShadeAxis,2> shade_axes{};Vec3 shade_eye{};bool shade_mapping=false,projective_mapping=false;unsigned projection_source=0;
     explicit Transform(const GeRegisters&reg,const std::optional<Texture>&tex,bool fog):r(reg),sx(float24(r,0x42)),sy(float24(r,0x43)),sz(float24(r,0x44)),cx(float24(r,0x45)-(r.data(0x4c)&0xffff)/16.0),cy(float24(r,0x46)-(r.data(0x4d)&0xffff)/16.0),cz(float24(r,0x47)),depthclip(r.data(0x1c)&1){
-        auto valid=[](const auto&m){return m.complete()&&std::all_of(m.values.begin(),m.values.end(),[](float x){return std::isfinite(x);});};
-        if(!valid(r.world)||!valid(r.view)||!valid(r.projection))unsupported("incomplete or nonfinite transform matrix");
+        // Every matrix cell is reset to zero and persists until overwritten.
+        // The upload mask is provenance, not a hardware prerequisite to draw.
+        // Retain the independent reference backend's nonfinite safety guard.
+        auto valid=[](const auto&m){return std::all_of(m.values.begin(),m.values.end(),[](float x){return std::isfinite(x);});};
+        if(!valid(r.world)||!valid(r.view)||!valid(r.projection))unsupported("nonfinite transform matrix");
         for(double x:{sx,sy,sz,cx,cy,cz})if(!std::isfinite(x)||std::abs(x)>65536)unsupported("viewport outside reference range");
         fog_enabled=fog;if(fog){fog_end=float24(r,0xcd);fog_slope=float24(r,0xce);if(!std::isfinite(fog_end)||!std::isfinite(fog_slope))unsupported("nonfinite fog parameters");}
         if(tex){
             shade_mapping=(r.data(0xc0)&3)==2;projective_mapping=(r.data(0xc0)&3)==1;
             if(projective_mapping){
-                if(!valid(r.texture_matrix))unsupported("incomplete or nonfinite texture projection matrix");
+                if(!valid(r.texture_matrix))unsupported("nonfinite texture projection matrix");
                 projection_source=(r.data(0xc0)>>8)&3;us=tex->width;vs=tex->height;
             }else if(shade_mapping){
                 // Shade-map coordinates are normalized dot products, independent
@@ -1334,7 +1337,7 @@ void SoftwareGe::draw_impl(psprecomp::GuestMemory&m,GeRegisters&r,unsigned prim,
         Vec4 pos{};Vec3 norm{};
         for(unsigned j=0;j<nweights;++j){const auto q=p+j*weightbytes;const double w=weight==1?load8(q)/128.:weight==2?load16(q)/32768.:double(std::bit_cast<float>(load32(q)));
             if(!std::isfinite(w)||std::abs(w)>65536)unsupported("invalid vertex weight");if(w==0)continue;
-            const auto &bone=r.bones[j];if(!bone.complete()||!std::all_of(bone.values.begin(),bone.values.end(),[](float v){return std::isfinite(v);}))unsupported("incomplete/nonfinite bone matrix");
+            const auto &bone=r.bones[j];if(!std::all_of(bone.values.begin(),bone.values.end(),[](float v){return std::isfinite(v);}))unsupported("nonfinite bone matrix");
             const auto transformed=affine(bone,{x,y,z,1});for(unsigned k=0;k<3;++k){pos[k]+=w*transformed[k];for(unsigned col=0;col<3;++col)norm[k]+=w*bone.values[col*3+k]*out.normal[col];}
         }
         for(double v:pos)if(!std::isfinite(v)||std::abs(v)>1e30)unsupported("weighted position out of reference range");

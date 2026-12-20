@@ -24,6 +24,7 @@ enum class OpcodeKind {
     Vfpu,
     Unsupported,
     Vcrs, Vdet,
+    Madd, Maddu, Msub, Msubu,
 };
 
 struct DecodedInstruction {

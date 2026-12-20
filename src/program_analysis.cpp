@@ -12,6 +12,22 @@
 namespace psprecomp {
 namespace {
 
+// A file-backed allocation must be mapped by a PT_LOAD at the same file
+// offset, not merely fall somewhere inside guest RAM.
+bool section_in_load(const Elf32Image &elf, const ElfSection &section,
+                     std::uint32_t load_base, std::uint32_t required_flags) {
+    const auto start = elf.section_runtime_address(section, load_base);
+    const auto end = static_cast<std::uint64_t>(start) + section.size;
+    for (std::size_t i = 0; i < elf.segments().size(); ++i) {
+        const auto &seg = elf.segments()[i];
+        if (seg.type != 1u || (seg.flags & required_flags) != required_flags) continue;
+        const auto base = elf.segment_runtime_address(i, load_base);
+        if (start < base || end > static_cast<std::uint64_t>(base) + seg.file_size) continue;
+        if (static_cast<std::uint64_t>(seg.offset) + (start - base) == section.offset) return true;
+    }
+    return false;
+}
+
 std::vector<ExecutableRange> executable_ranges_for(const Elf32Image &elf, std::uint32_t load_base) {
     std::vector<ExecutableRange> ranges;
     for (std::size_t i = 0; i < elf.segments().size(); ++i) {
@@ -23,7 +39,31 @@ std::vector<ExecutableRange> executable_ranges_for(const Elf32Image &elf, std::u
         ranges.push_back({start, static_cast<std::uint32_t>(end64)});
     }
     std::sort(ranges.begin(), ranges.end(), [](const auto &a, const auto &b) { return a.start < b.start; });
-    return ranges;
+    // Fixed-address ELF files can place text and read-only data in the same
+    // executable program segment. Trust consistent executable section metadata
+    // when it covers the entry and every executable load segment. Stripped
+    // images, PRX and inconsistent metadata retain the original segment policy.
+    if (elf.type() != 2u) return ranges; // ET_EXEC
+    std::vector<ExecutableRange> code;
+    for (const auto &section : elf.sections()) {
+        if ((section.flags & 6u) != 6u || !section.size) continue; // SHF_ALLOC | SHF_EXECINSTR
+        const auto start = elf.section_runtime_address(section, load_base);
+        const auto end = static_cast<std::uint64_t>(start) + section.size;
+        if (section.type != 1u || (start & 3u) || (section.size & 3u) ||
+            end > std::numeric_limits<std::uint32_t>::max() ||
+            !section_in_load(elf, section, load_base, 1u)) return ranges;
+        code.push_back({start, static_cast<std::uint32_t>(end)});
+    }
+    std::sort(code.begin(), code.end(), [](const auto &a, const auto &b) { return a.start < b.start; });
+    for (std::size_t i = 1; i < code.size(); ++i)
+        if (code[i].start < code[i-1].end) return ranges;
+    if (!is_executable_address(code, elf.runtime_entry(load_base))) return ranges;
+    for (const auto &range : ranges) {
+        if (std::none_of(code.begin(), code.end(), [&](const auto &section) {
+            return section.start >= range.start && section.end <= range.end;
+        })) return ranges;
+    }
+    return code;
 }
 
 std::uint32_t direct_jump_target(std::uint32_t pc, const DecodedInstruction &decoded) {
@@ -287,6 +327,63 @@ void collect_relocated_data_code_pointers(const Elf32Image &elf,
     }
 }
 
+// Fully linked executables may have no relocation records for jump tables,
+// vtables, constructor arrays or callbacks. Scan aligned words in mapped
+// non-instruction allocations, including read-only data inside an RX segment.
+// Keep only aligned values in known code ranges; never scan raw instructions
+// as pointers. This is conservative static discovery, not runtime dispatch.
+void collect_fixed_section_code_pointers(const Elf32Image &elf,
+                                        const GuestMemory &memory,
+                                        std::uint32_t load_base,
+                                        const std::vector<ExecutableRange> &ranges,
+                                        std::map<std::uint32_t, std::string> &seeds) {
+    if (elf.type() != 2u) return;
+    for (const auto &section : elf.sections()) {
+        if ((section.flags & 6u) != 2u || section.type != 1u || section.size < 4u ||
+            !section_in_load(elf, section, load_base, 0u)) continue;
+        const auto start = elf.section_runtime_address(section, load_base);
+        const auto end = static_cast<std::uint64_t>(start) + section.size;
+        if ((start & 3u) || end > std::numeric_limits<std::uint32_t>::max() ||
+            !memory.contains(start, section.size)) continue;
+        // If section validation fell back to segment ranges, the distinction
+        // is not reliable; do not treat words in those ranges as data.
+        if (std::any_of(ranges.begin(), ranges.end(), [&](const auto &range){
+            return start < range.end && end > range.start;
+        })) continue;
+        for (std::uint32_t offset = 0; offset <= section.size - 4u; offset += 4u)
+            add_seed(seeds, ranges, memory.load32(start + offset), "fixed_section_code_pointer");
+    }
+}
+
+// GNU/MIPS .pdr records are fixed-address procedure descriptors, not guest
+// allocations. Even a stripped ET_EXEC can retain these authoritative entry
+// addresses for tiny tail-call wrappers or functions materialized dynamically.
+// Do not infer PRX relocation semantics for unmapped metadata.
+void collect_fixed_pdr_entries(const Elf32Image &elf,
+                               const std::vector<ExecutableRange> &ranges,
+                               std::map<std::uint32_t, std::string> &seeds) {
+    if (elf.type() != 2u) return;
+    constexpr std::size_t stride = 32u;
+    const auto &bytes = elf.bytes();
+    auto word = [&](std::size_t pos) {
+        return std::uint32_t(bytes[pos]) | (std::uint32_t(bytes[pos+1]) << 8u) |
+               (std::uint32_t(bytes[pos+2]) << 16u) | (std::uint32_t(bytes[pos+3]) << 24u);
+    };
+    for (const auto &section : elf.sections()) {
+        if (section.name != ".pdr" || section.type != 1u || (section.flags & 6u) ||
+            section.size % stride || (section.entry_size && section.entry_size != stride) ||
+            section.offset > bytes.size() || section.size > bytes.size() - section.offset)
+            continue;
+        const auto end = std::size_t(section.offset) + section.size;
+        for (std::size_t pos = section.offset; pos < end; pos += stride) {
+            // MIPS PDR ends in frame and return register numbers. Disregard
+            // malformed descriptors, and never seed a non-executable address.
+            if (word(pos+24u) > 31u || word(pos+28u) > 31u) continue;
+            add_seed(seeds, ranges, word(pos), "fixed_pdr_entry");
+        }
+    }
+}
+
 std::map<std::uint32_t, std::string> collect_initial_seeds(const Elf32Image &elf,
                                                            const GuestMemory &memory,
                                                            std::uint32_t load_base,
@@ -304,6 +401,8 @@ std::map<std::uint32_t, std::string> collect_initial_seeds(const Elf32Image &elf
     }
     collect_materialized_code_pointers(memory, ranges, seeds);
     collect_relocated_data_code_pointers(elf, memory, load_base, ranges, seeds);
+    collect_fixed_section_code_pointers(elf, memory, load_base, ranges, seeds);
+    collect_fixed_pdr_entries(elf, ranges, seeds);
     // R_MIPS_32 relocations are the authoritative source for function pointers
     // stored in read-only tables embedded in the executable segment (init arrays,
     // vtables, callbacks). Scanning raw RX words would confuse J opcodes with pointers.

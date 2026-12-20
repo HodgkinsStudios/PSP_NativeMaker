@@ -71,34 +71,63 @@ if(PSPRECOMP_LTO)
     endif()
 endif()
 
-add_library(psprecomp_core STATIC
+# Keep translator link dependencies separate from runtime-only changes.
+option(PSPRECOMP_USE_CCACHE "Use ccache when available" ON)
+if(PSPRECOMP_USE_CCACHE AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
+    find_program(PSPRECOMP_CCACHE_EXECUTABLE ccache)
+    if(PSPRECOMP_CCACHE_EXECUTABLE)
+        set(CMAKE_CXX_COMPILER_LAUNCHER "${PSPRECOMP_CCACHE_EXECUTABLE}")
+    endif()
+endif()
+set(PSPRECOMP_COMPILE_JOBS "0" CACHE STRING "Ninja compile pool limit (0 = unrestricted)")
+if(NOT PSPRECOMP_COMPILE_JOBS MATCHES "^[0-9]+$")
+    message(FATAL_ERROR "PSPRECOMP_COMPILE_JOBS must be a non-negative integer")
+endif()
+if(PSPRECOMP_COMPILE_JOBS GREATER 0 AND CMAKE_GENERATOR MATCHES "Ninja")
+    set_property(GLOBAL APPEND PROPERTY JOB_POOLS psprecomp_compile=${PSPRECOMP_COMPILE_JOBS})
+    set(CMAKE_JOB_POOL_COMPILE psprecomp_compile)
+endif()
+
+function(psprecomp_core_options target)
+    target_include_directories(${target} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_definitions(${target} PRIVATE
+        $<$<CXX_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /permissive- /EHsc ${PSPRECOMP_MSVC_MP_FLAG}
+            $<$<CONFIG:Release>:/Ob3> $<$<CONFIG:RelWithDebInfo>:/Ob3>)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
+    endif()
+endfunction()
+
+add_library(psprecomp_analysis_objects OBJECT
     src/decoder.cpp
     src/deflate.cpp
     src/elf32.cpp
     src/guest_memory.cpp
     src/nid_registry.cpp
     src/program_analysis.cpp
-    src/runtime.cpp
+    src/runtime_diagnostics_state.cpp
     src/sha256.cpp
 )
-target_include_directories(psprecomp_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_compile_definitions(psprecomp_core PRIVATE
-    $<$<CXX_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
-if(MSVC)
-    target_compile_options(psprecomp_core PRIVATE /W4 /permissive- /EHsc ${PSPRECOMP_MSVC_MP_FLAG}
-        $<$<CONFIG:Release>:/Ob3> $<$<CONFIG:RelWithDebInfo>:/Ob3>)
-else()
-    target_compile_options(psprecomp_core PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
-endif()
+psprecomp_core_options(psprecomp_analysis_objects)
+add_library(psprecomp_analysis STATIC $<TARGET_OBJECTS:psprecomp_analysis_objects>)
+target_include_directories(psprecomp_analysis PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+# Preserve the existing self-contained static archive for external title links.
+add_library(psprecomp_core STATIC
+    $<TARGET_OBJECTS:psprecomp_analysis_objects>
+    src/runtime.cpp
+)
+psprecomp_core_options(psprecomp_core)
 
 add_executable(psp_analyze tools/analyzer_main.cpp)
-target_link_libraries(psp_analyze PRIVATE psprecomp_core)
+target_link_libraries(psp_analyze PRIVATE psprecomp_analysis)
 
 add_executable(psp_recomp tools/codegen_main.cpp)
-target_link_libraries(psp_recomp PRIVATE psprecomp_core)
+target_link_libraries(psp_recomp PRIVATE psprecomp_analysis)
 
 add_executable(dump_function tools/dump_function.cpp)
-target_link_libraries(dump_function PRIVATE psprecomp_core)
+target_link_libraries(dump_function PRIVATE psprecomp_analysis)
 
 function(psprecomp_enable_host_avx target)
     # /arch:AVX appears after the directory-wide /arch:AVX2 option in MSVC's
@@ -173,6 +202,20 @@ if(PSPRECOMP_BUILD_TESTS)
         "${CROSS_DIR}/generated_unit_0000.cpp" "${CROSS_DIR}/generated_registry.cpp")
     target_link_libraries(nativemaker_vfpu_cross_tests PRIVATE psp_nativemaker_runtime)
     add_test(NAME nativemaker_vfpu_cross_tests COMMAND nativemaker_vfpu_cross_tests "${CROSS_DIR}/fixture.elf")
+    set(SIGN_DIR "${CMAKE_CURRENT_BINARY_DIR}/vfpu_sign")
+    add_custom_command(OUTPUT "${SIGN_DIR}/fixture.elf"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${SIGN_DIR}"
+        COMMAND $<TARGET_FILE:nativemaker_make_fixture> "${SIGN_DIR}/fixture.elf" --vfpu-sign
+        DEPENDS nativemaker_make_fixture VERBATIM)
+    add_custom_command(OUTPUT "${SIGN_DIR}/generated_unit_0000.cpp" "${SIGN_DIR}/generated_registry.cpp"
+        BYPRODUCTS "${SIGN_DIR}/generated_units.hpp" "${SIGN_DIR}/auto_codegen_report.json"
+        COMMAND $<TARGET_FILE:psp_recomp> "${SIGN_DIR}/fixture.elf" --auto "${SIGN_DIR}"
+        DEPENDS psp_recomp "${SIGN_DIR}/fixture.elf" VERBATIM)
+    add_executable(nativemaker_vfpu_sign_tests tests/fixtures/vfpu_sign_host.cpp
+        "${SIGN_DIR}/generated_unit_0000.cpp" "${SIGN_DIR}/generated_registry.cpp")
+    target_link_libraries(nativemaker_vfpu_sign_tests PRIVATE psprecomp_core)
+    add_test(NAME nativemaker_vfpu_sign_tests COMMAND nativemaker_vfpu_sign_tests "${SIGN_DIR}/fixture.elf")
+
 
     # Compile and execute the same original fixture at deliberately tiny
     # partitions. 20 bytes splits a straight-line basic block; 8 bytes splits
@@ -1040,4 +1083,36 @@ if(PSPRECOMP_BUILD_TESTS)
     add_test(NAME nativemaker_raster_row_pool_tests COMMAND nativemaker_raster_row_pool_tests)
     add_test(NAME nativemaker_ge_persistent_workers_tests COMMAND nativemaker_ge_textured_workers_tests)
     set_tests_properties(nativemaker_ge_persistent_workers_tests PROPERTIES ENVIRONMENT "NATIVEMAKER_RASTER_PERSISTENT_WORKERS=1")
+endif()
+
+if(PSPRECOMP_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_GENERATOR STREQUAL "Ninja")
+    add_test(NAME nativemaker_regression_cache_tests COMMAND ${Python3_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/test_regression_cache.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/regression_cache.py")
+    set_tests_properties(nativemaker_regression_cache_tests PROPERTIES TIMEOUT 120)
+endif()
+
+# Real AOT execution of fixed-ELF section-derived jump-table targets and
+# Allegrex HI:LO multiply-accumulate, including unsigned wrap and signed edges.
+if(PSPRECOMP_BUILD_TESTS)
+    add_executable(nativemaker_make_fixed_table_fixture tests/fixtures/make_fixed_table_fixture.cpp)
+    set(TABLE_DIR "${CMAKE_CURRENT_BINARY_DIR}/fixed_table_fixture")
+    add_custom_command(OUTPUT "${TABLE_DIR}/fixture.elf"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${TABLE_DIR}"
+        COMMAND $<TARGET_FILE:nativemaker_make_fixed_table_fixture> "${TABLE_DIR}/fixture.elf"
+        DEPENDS nativemaker_make_fixed_table_fixture VERBATIM)
+    add_custom_command(OUTPUT "${TABLE_DIR}/generated_unit_0000.cpp" "${TABLE_DIR}/generated_registry.cpp"
+        BYPRODUCTS "${TABLE_DIR}/generated_units.hpp" "${TABLE_DIR}/auto_codegen_report.json"
+        COMMAND $<TARGET_FILE:psp_recomp> "${TABLE_DIR}/fixture.elf" --auto "${TABLE_DIR}" 0x08804000 0x20000 fixed_table 32
+        DEPENDS psp_recomp "${TABLE_DIR}/fixture.elf" VERBATIM)
+    add_executable(nativemaker_fixed_table_tests tests/fixtures/fixed_table_host.cpp
+        "${TABLE_DIR}/generated_unit_0000.cpp" "${TABLE_DIR}/generated_registry.cpp")
+    target_link_libraries(nativemaker_fixed_table_tests PRIVATE psprecomp_core)
+    add_test(NAME nativemaker_fixed_table_tests COMMAND nativemaker_fixed_table_tests "${TABLE_DIR}/fixture.elf")
+endif()
+
+if(PSPRECOMP_BUILD_TESTS)
+    add_executable(nativemaker_message_pipe_tests tests/message_pipe_tests.cpp)
+    target_link_libraries(nativemaker_message_pipe_tests PRIVATE psp_nativemaker_runtime)
+    add_test(NAME nativemaker_message_pipe_tests COMMAND nativemaker_message_pipe_tests)
 endif()

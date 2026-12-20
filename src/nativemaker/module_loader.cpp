@@ -55,10 +55,16 @@ const LoadedModule &ModuleLoader::load(std::string id,const psprecomp::Elf32Imag
         for(auto &i:m.imports)require(covers(m.ranges,i.stub_address,8,true),"Import outside executable range");
         for(auto &e:m.exports)require(covers(m.ranges,e.address,e.variable?1:4,!e.variable),"Export outside module range");
     }
+    m.uid=runtime_.uid_source()->allocate();require(m.uid!=0,"Module UID exhausted");
     // Reserve registry storage before committing; ordinary RAM copies cannot fail on checked ranges.
     modules_.reserve(modules_.size()+1);
     for(auto r:m.ranges){const auto off=r.begin-psprecomp::GuestMemory::kPhysicalBase;runtime_.memory().copy_in(r.begin,std::span<const std::uint8_t>(staged.bytes()).subspan(off,r.end-r.begin));}
     modules_.push_back(std::move(m));return modules_.back();
+}
+std::uint32_t ModuleLoader::module_uid_by_address(std::uint32_t address) const noexcept {
+    for(const auto &m:modules_) for(auto range:m.ranges)
+        if(address>=range.begin && address<range.end)return m.uid;
+    return 0;
 }
 LinkReport ModuleLoader::link_imports(bool allow_missing) {
     using Key=std::pair<std::string,std::uint32_t>;

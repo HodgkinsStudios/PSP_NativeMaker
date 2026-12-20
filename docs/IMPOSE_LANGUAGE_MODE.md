@@ -1,0 +1,5 @@
+# Impose OSD language mode (experimental HLE)
+
+The runtime registers sceImposeSetLanguageMode (0x36AA6E91) and sceImposeGetLanguageMode (0x24FD7BCF). Each Firmware object has an independent language/button pair initialized from system language and confirm-button preferences. Setting it does not alter persistent system preferences. The setter validates language 0..11 and button 0..1, rejects invalid pairs atomically (0x800200D2); the getter writes 32-bit guest values, permits null optional output addresses, rejects invalid non-null aligned writable guest addresses before either write (0x800200D3). These conservative error semantics follow the existing runtime conventions; exact firmware edge cases and version-gating are not hardware-verified. The supplied reference implementation establishes NIDs and stateful read/write behavior, not exact validation rules. No title-specific state or code is used.
+
+The existing synthetic firmware host regression now exercises defaults, pair updates, invalid values, atomic rejection, optional outputs and runtime isolation. Existing firmware functionality remains covered.

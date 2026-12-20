@@ -13,6 +13,13 @@ std::string NidRegistry::key(const std::string &library, std::uint32_t nid) {
 }
 
 NidRegistry::NidRegistry() {
+    // Generic nonblocking message-pipe services.
+    add("ThreadManForUser", 0x7C0DC2A0u, "sceKernelCreateMsgPipe");
+    add("ThreadManForUser", 0x884C9F90u, "sceKernelTrySendMsgPipe");
+    add("ThreadManForUser", 0xDF52098Fu, "sceKernelTryReceiveMsgPipe");
+    add("ThreadManForUser", 0xF0B7DA1Cu, "sceKernelDeleteMsgPipe");
+    add("ThreadManForUser", 0x33BE4024u, "sceKernelReferMsgPipeStatus");
+    add("ThreadManForUser", 0x349B864Du, "sceKernelCancelMsgPipe");
     // NM080: additional fixed-length pool NIDs (create and allocate already named below).
     add("ThreadManForUser",0xED1410E0u,"sceKernelDeleteFpl");
     add("ThreadManForUser",0xE7282CB6u,"sceKernelAllocateFplCB");
@@ -85,6 +92,9 @@ NidRegistry::NidRegistry() {
     add("SysMemUserForUser", 0xA291F107u, "sceKernelMaxFreeMemSize");
     add("SysMemUserForUser", 0xF919F628u, "sceKernelTotalFreeMemSize");
     add("SysMemUserForUser", 0x7591C7DBu, "sceKernelSetCompiledSdkVersion");
+    add("SysMemUserForUser", 0x342061E5u, "sceKernelSetCompiledSdkVersion370");
+    add("SysMemUserForUser", 0x315AD3A0u, "sceKernelSetCompiledSdkVersion380_390");
+    add("SysMemUserForUser", 0xFC114573u, "sceKernelGetCompiledSdkVersion");
     add("SysMemUserForUser", 0xF77D77CBu, "sceKernelSetCompilerVersion");
     add("SysMemUserForUser", 0x237DBD4Fu, "sceKernelAllocPartitionMemory");
     add("SysMemUserForUser", 0xB6D61D02u, "sceKernelFreePartitionMemory");
@@ -357,6 +367,8 @@ NidRegistry::NidRegistry() {
     add("sceSasCore", 0xD5A229C9u, "__sceSasRevEVOL");
     add("sceSasCore", 0x33D4AB37u, "__sceSasRevType");
     add("sceSasCore", 0x267A6DD2u, "__sceSasRevParam");
+    add("ModuleMgrForUser", 0xD8B73127u, "sceKernelGetModuleIdByAddress");
+    add("ModuleMgrForUser", 0xF0A26395u, "sceKernelGetModuleId");
     add("ModuleMgrForUser", 0x977DE386u, "sceKernelLoadModule");
     add("ModuleMgrForUser", 0x50F0C1ECu, "sceKernelStartModule");
     add("ModuleMgrForUser", 0x2E0911AAu, "sceKernelUnloadModule");
@@ -386,6 +398,8 @@ NidRegistry::NidRegistry() {
     add("sceUtility", 0x4B85C861u, "sceUtilityOskUpdate");
     add("sceUtility", 0xF3F76017u, "sceUtilityOskGetStatus");
     add("sceUtility", 0x3DFAEBA9u, "sceUtilityOskShutdownStart");
+    add("sceImpose", 0x36AA6E91u, "sceImposeSetLanguageMode");
+    add("sceImpose", 0x24FD7BCFu, "sceImposeGetLanguageMode");
     add("sceUtility", 0xA5DA2406u, "sceUtilityGetSystemParamInt");
     add("sceUtility", 0x45C18506u, "sceUtilitySetSystemParamInt");
     add("sceUtility", 0x41E30674u, "sceUtilitySetSystemParamString");

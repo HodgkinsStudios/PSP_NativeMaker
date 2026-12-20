@@ -70,6 +70,16 @@ std::shared_ptr<Partition> install_user_partition(psprecomp::Runtime &rt,std::ui
     add(0xB6D61D02u,[state](auto &,auto &c){c.set_gpr(2,state->release(c.gpr[4])?0:unknown_uid);});
     add(0xA291F107u,[state](auto &,auto &c){c.set_gpr(2,state->max_free());});
     add(0xF919F628u,[state](auto &,auto &c){c.set_gpr(2,state->total_free());});
+    // These firmware-specific SDK setters share one process-level value.
+    // Store the guest-provided version exactly; the reference implementation
+    // accepts unrecognized values as metadata too. Physical edge behavior and
+    // version-dependent policy elsewhere in the kernel remain unverified.
+    auto sdk=[state](auto &,auto &c){state->set_compiled_sdk_version(c.gpr[4]);c.set_gpr(2,0);};
+    add(0x7591C7DBu,sdk); // original setter
+    add(0x342061E5u,sdk); // 3.70
+    add(0x315AD3A0u,sdk); // 3.80 / 3.90
+    add(0xFC114573u,[state](auto &,auto &c){c.set_gpr(2,state->compiled_sdk_version().value_or(0));});
+    add(0xF77D77CBu,[state](auto &,auto &c){state->set_compiler_version(c.gpr[4]);c.set_gpr(2,0);});
     return state;
 }
 }

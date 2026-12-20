@@ -83,11 +83,11 @@ std::uint32_t NativeModuleManager::load(std::string_view path,std::uint32_t flag
     }
     if(options)return unsupported;
     if(!source_)return unsupported;if(it->uid)return busy;
-    auto index=std::size_t(it-slots_.begin());auto id=std::string("native-catalog:")+std::to_string(index);if(std::any_of(loader_->modules_.begin(),loader_->modules_.end(),[&](auto&m){return m.id==id;}))return busy;auto uid=rt_.uid_source()->allocate();if(!uid)return no_mem;
+    auto index=std::size_t(it-slots_.begin());auto id=std::string("native-catalog:")+std::to_string(index);if(std::any_of(loader_->modules_.begin(),loader_->modules_.end(),[&](auto&m){return m.id==id;}))return busy;std::uint32_t uid=0;
     bool released=false;
     auto rollback=[&]{active_.erase(uid);gate(*it,false);erase_unlinked(id);if(released)reserve_slot(*it);};
     try{auto data=source_(path);if(!data||data->size()>16*1024*1024||psprecomp::sha256_bytes(data->data(),data->size())!=it->hash)return bad_arg;
-        auto image=psprecomp::Elf32Image::from_bytes(std::move(*data),std::string(path));release_slot(*it);released=true;const auto&m=loader_->load(id,image,it->hash,it->base);std::uint32_t start=0,stop=0,gp=m.gp;
+        auto image=psprecomp::Elf32Image::from_bytes(std::move(*data),std::string(path));release_slot(*it);released=true;const auto&m=loader_->load(id,image,it->hash,it->base);uid=m.uid;std::uint32_t start=0,stop=0,gp=m.gp;
         for(auto&e:m.exports)if(!e.variable&&e.library.empty()){if(e.nid==0xd632acdbu)start=e.address;if(e.nid==0xcee8593cu)stop=e.address;}
         gate(*it,true);if(!start||!rt_.has_function(start)||(stop&&!rt_.has_function(stop))){rollback();return unsupported;}
         active_.emplace(uid,Instance{index,State::Loaded,start,stop,gp});
@@ -126,10 +126,14 @@ std::uint32_t NativeModuleManager::unload(std::uint32_t uid){
     gate(slot,false);reserve_slot(slot);for(auto r:saved.ranges)rt_.memory().zero(r.begin,r.end-r.begin);slot.uid=0;active_.erase(i);return uid;
 }
 void NativeModuleManager::install_imports(const std::shared_ptr<NativeModuleManager>&s){
+    std::weak_ptr<ModuleLoader> weak=loader_;
+    scheduler_->set_module_owner_resolver([weak](std::uint32_t address){auto loader=weak.lock();return loader?loader->module_uid_by_address(address):0u;});
     auto add=[&](unsigned nid,auto f){rt_.register_hle("ModuleMgrForUser",nid,[s,f](auto&r,auto&c){c.set_gpr(2,f(*s,r,c));});};
     add(0x977de386u,[](auto&s,auto&r,auto&c){auto path=path_string(r.memory(),c.gpr[4]);return path?s.load(*path,c.gpr[5],c.gpr[6]):bad_ptr;});
     auto transition=[s](bool start,auto&r,auto&c){auto opt=r.guest_arg(c,4);if(!opt)return bad_ptr;return s->transition(c.gpr[4],c.gpr[5],c.gpr[6],c.gpr[7],*opt,start,s);};
     add(0x50f0c1ecu,[transition](auto&,auto&r,auto&c){return transition(true,r,c);});add(0xd1ff982au,[transition](auto&,auto&r,auto&c){return transition(false,r,c);});
+    add(0xd8b73127u,[](auto&s,auto&,auto&c){auto uid=s.loader_->module_uid_by_address(c.gpr[4]);return uid?uid:unknown;});
+    add(0xf0a26395u,[](auto&s,auto&,auto&){return s.scheduler_->current_module_uid();});
     add(0x2e0911aau,[](auto&s,auto&,auto&c){return s.unload(c.gpr[4]);});
 }
 std::shared_ptr<NativeModuleManager> install_module_manager(psprecomp::Runtime&r,const std::shared_ptr<Scheduler>&s,const std::shared_ptr<ModuleLoader>&l,NativeModuleManager::Source src,bool missing){auto m=std::make_shared<NativeModuleManager>(r,s,l,std::move(src),missing);m->install_imports(m);return m;}

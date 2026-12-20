@@ -65,6 +65,10 @@ Generated code is linked against the matching runtime at build time. Unsupported
 
 The current main-branch development update extends the 0.1.0 preview without changing the AOT architecture or release version:
 
+- **Static code generation:** improved fixed-address ELF code discovery and Allegrex MADD/MSUB and VFPU VSGN lowering, with synthetic native fixtures. Some instruction and hardware edge cases remain unverified.
+- **Kernel services:** module identity and thread ownership, toolchain metadata, language and confirmation-button settings, and buffered message pipes. Blocking message-pipe waits and some firmware edge cases remain incomplete.
+- **Graphics Engine:** persistent matrix values and GE list descriptor validation, covered by synthetic rendering and service tests.
+- **Regression tooling:** compatible build artifacts can be cached and reused while still executing the regression suite; see [incremental regression guidance](docs/INCREMENTAL_REGRESSIONS.md).
 - **Storage:** exact-case disc lookup and validated original-sector sidecars, bounded file status, mount-confined remove/rmdir and Linux same-directory non-overwriting rename; optional persistent memory-stick and separate native-only AUTOLOAD/AUTOSAVE storage.
 - **Firmware and CPU:** virtual power callbacks, nonblocking volatile-memory lock/unlock and aliases, virtual WLAN/MAC state, and VCRS/VDET static lowering; broader PSP timing and blocking waits remain incomplete.
 - **Graphics:** experimental per-draw texture feedback snapshots and reference-checked scalar raster improvements. Optional synchronous 2–4 row workers are disabled by default; enable with `NATIVEMAKER_RASTER_WORKERS=4` for controlled comparisons; separately opt in to validated large textured rows with `NATIVEMAKER_TEXTURED_RASTER_WORKERS=4`. Optionally reuse renderer-owned threads with `NATIVEMAKER_RASTER_PERSISTENT_WORKERS=1`; serial and transient defaults are unchanged.

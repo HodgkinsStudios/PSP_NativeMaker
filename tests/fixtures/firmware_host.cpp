@@ -17,6 +17,15 @@ int main(int argc,char **argv){if(argc!=2)return 2;try{
  F f;auto &m=f.r.memory();F other;auto util=[&](auto... a){return f.call("sceUtility",a...);};auto power=[&](auto...a){return f.call("sceSuspendForUser",a...);};auto time=[&](auto...a){return f.call("UtilsForUser",a...);};
  m.store32(buf,0xabcdef01);check(util(0x34b78343,1,buf,5)==0x80110102&&m.load32(buf)==0xabcdef01,"short nickname buffer untouched");check(util(0x34b78343,1,buf,32)==0&&m.read_c_string(buf)=="NativeMaker"&&m.load32(buf+28)==0,"configured nickname and padding");check(util(0x34b78343,2,buf,32)==0x80110103,"invalid string ID");
  check(util(0xa5da2406,6,buf)==0&&m.load32(buf)==static_cast<unsigned>(-300),"timezone signed value");check(util(0xa5da2406,8,buf)==0&&m.load32(buf)==2,"language config");check(util(0x45c18506,2,6)==0&&util(0xa5da2406,2,buf)==0&&m.load32(buf)==6,"mutable adhoc channel");check(other.f->config().parameters[0]==0,"instance isolation");check(util(0x45c18506,2,7)==0x80110104&&util(0x45c18506,8,1)==0x80110103,"reject invalid channel and read-only parameter");check(util(0xa5da2406,8,0)==0x800200d3,"bad output pointer");
+ // Session-local impose settings start from preferences but do not modify them.
+ auto impose=[&](auto...a){return f.call("sceImpose",a...);};
+ check(impose(0x24fd7bcf,buf,buf+4)==0&&m.load32(buf)==2&&m.load32(buf+4)==1,"impose defaults");
+ check(impose(0x36aa6e91,11,0)==0&&impose(0x24fd7bcf,buf,buf+4)==0&&m.load32(buf)==11&&m.load32(buf+4)==0,"impose setter/getter");
+ check(impose(0x36aa6e91,12,1)==0x800200d2&&impose(0x36aa6e91,0,2)==0x800200d2&&impose(0x36aa6e91,0xffffffffu,1)==0x800200d2,"impose rejects invalid settings");
+ check(impose(0x24fd7bcf,buf,buf+4)==0&&m.load32(buf)==11&&m.load32(buf+4)==0,"invalid setter atomicity");
+ m.store32(buf,0x12345678);check(impose(0x24fd7bcf,buf,1)==0x800200d3&&m.load32(buf)==0x12345678,"invalid getter pointer atomicity");
+ check(impose(0x24fd7bcf,0,buf)==0&&m.load32(buf)==0&&impose(0x24fd7bcf,buf,0)==0&&m.load32(buf)==11&&impose(0x24fd7bcf,0,0)==0,"optional outputs");
+ check(util(0xa5da2406,8,buf)==0&&m.load32(buf)==2&&other.call("sceImpose",0x24fd7bcf,buf,buf+4)==0&&other.r.memory().load32(buf)==2&&other.r.memory().load32(buf+4)==1,"impose preference and instance isolation");
  f.c->advance(50);check(f.f->display_idle_due()&&!f.f->suspend_due(),"idle policy display");check(power(0xeadb1bd7,0)==0&&power(0xeadb1bd7,0)==0,"nested power locks");f.c->advance(100);check(!f.f->suspend_due()&&f.f->power_locks()==2,"lock prevents suspend");check(power(0x3aee7261,0)==0&&!f.f->suspend_due()&&power(0x3aee7261,0)==0&&f.f->suspend_due(),"balanced unlock");check(power(0x3aee7261,0)==0x800200d2,"unlock underflow");check(power(0x090ccb3f,6)==0&&!f.f->display_idle_due()&&f.f->suspend_due(),"display-only tick");check(power(0x090ccb3f,0)==0&&!f.f->suspend_due(),"all idle reset");
  // Nonblocking volatile memory lock and error state are shared by aliases, but isolated by Runtime.
  m.store32(buf,0xaabbccdd);m.store32(buf+4,0x11223344);

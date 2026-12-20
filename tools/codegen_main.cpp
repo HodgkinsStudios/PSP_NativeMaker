@@ -223,6 +223,23 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
         out << "    { const std::uint64_t product = static_cast<std::uint64_t>(" << reg(d.rs) << ") * static_cast<std::uint64_t>(" << reg(d.rt) << "); "
             << "ctx.lo = static_cast<std::uint32_t>(product); ctx.hi = static_cast<std::uint32_t>(product >> 32u); }\n";
         break;
+    case psprecomp::OpcodeKind::Madd: case psprecomp::OpcodeKind::Maddu:
+    case psprecomp::OpcodeKind::Msub: case psprecomp::OpcodeKind::Msubu: {
+        const bool signed_product = d.kind == psprecomp::OpcodeKind::Madd || d.kind == psprecomp::OpcodeKind::Msub;
+        const bool subtract = d.kind == psprecomp::OpcodeKind::Msub || d.kind == psprecomp::OpcodeKind::Msubu;
+        // Signed 32x32 multiplication fits int64_t; convert to uint64_t before
+        // using the HI:LO accumulator, which wraps modulo 2^64 on Allegrex.
+        out << "    { const std::uint64_t accumulator = (static_cast<std::uint64_t>(ctx.hi) << 32u) | ctx.lo; ";
+        if (signed_product)
+            out << "const std::uint64_t product = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::bit_cast<std::int32_t>("
+                << reg(d.rs) << ")) * static_cast<std::int64_t>(std::bit_cast<std::int32_t>(" << reg(d.rt) << "))); ";
+        else
+            out << "const std::uint64_t product = static_cast<std::uint64_t>(" << reg(d.rs)
+                << ") * static_cast<std::uint64_t>(" << reg(d.rt) << "); ";
+        out << "const std::uint64_t result = accumulator " << (subtract ? "-" : "+")
+            << " product; ctx.lo = static_cast<std::uint32_t>(result); ctx.hi = static_cast<std::uint32_t>(result >> 32u); }\n";
+        break;
+    }
     case psprecomp::OpcodeKind::Div:
         // $zero is emitted as a literal 0u.  If it is also the divisor, do not
         // emit a syntactically present / or % expression at all: MSVC diagnoses
@@ -777,6 +794,25 @@ std::string emit_regular(const psprecomp::DecodedInstruction &d, std::uint32_t p
         const std::uint32_t destination = d.word & 0x7Fu;
         const std::uint32_t source = (d.word >> 8u) & 0x7Fu;
         const std::uint32_t operation = (d.word >> 16u) & 31u;
+        // VSGN uses the second prefix's abs/negate bits on forced zero
+        // constants (0 or +/-3). Inactive source lanes use these values;
+        // source prefix swizzle then acts on all four lanes. Classify the
+        // signed difference by IEEE-754 bits (subnormals/zero -> +0,
+        // sign of a NaN preserved). Emit the actual operation statically.
+        if (((d.word >> 21u) & 31u) == 2u && operation == 10u) {
+            out << "    { float s[4]{}, t[4]{}, v[4]{};\n"
+                << "      ctx.read_vfpu_vector(s, " << source << "u, " << length << "u);\n"
+                << "      const auto tp = ctx.vfpu_ctrl[1]; ctx.vfpu_ctrl[1] = (tp & ~255u) | 0xf000u;\n"
+                << "      ctx.apply_vfpu_source_prefix(t, 4u, 1u); ctx.vfpu_ctrl[1] = tp;\n"
+                << "      for (unsigned i=" << length << "u; i<4; ++i) s[i]=t[i];\n"
+                << "      ctx.apply_vfpu_source_prefix(s, 4u, 0u);\n"
+                << "      for (unsigned i=0; i<" << length << "u; ++i) {\n"
+                << "        const float delta=std::isnan(s[i]) ? s[i] : (std::isnan(t[i]) ? t[i] : s[i]-t[i]);\n"
+                << "        const auto bits=std::bit_cast<std::uint32_t>(delta);\n"
+                << "        v[i]=!(bits & 0x7f800000u) ? 0.0f : ((bits >> 31) ? -1.0f : 1.0f); }\n"
+                << "      ctx.write_vfpu_vector_with_destination_prefix(v, " << destination << "u, " << length << "u); }\n";
+            break;
+        }
         std::string expression;
         switch (operation) {
         case 0u: expression = "vfpu_s[i]"; break;

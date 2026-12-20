@@ -32,6 +32,8 @@ public:
     void install_imports(psprecomp::Runtime&,const std::shared_ptr<Firmware>&);
 private:
     std::shared_ptr<VirtualClock> clock_;FirmwareConfig config_;std::uint64_t suspend_tick_{},display_tick_{},barriers_{};std::uint32_t locks_{},debug_output_bits_{};std::uint8_t debug_input_switches_{};bool volatile_locked_{};
+    // OSD language/button settings are independent of persistent system preferences.
+    std::uint32_t impose_language_{},impose_button_{};
     std::weak_ptr<Scheduler> scheduler_;
     std::array<std::uint32_t,16> power_callbacks_{};
     std::uint32_t register_power_callback(std::int32_t slot,std::uint32_t id);

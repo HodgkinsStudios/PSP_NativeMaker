@@ -755,6 +755,89 @@ static void test_materialized_function_pointer_discovery() {
     require(it->second == "materialized_code_pointer", "Materialized executable pointer source was not classified");
 }
 
+// Fixed ELF with one RX segment containing both .text and a read-only
+// computed-jump table. The table target has no JAL, symbols or relocations.
+static std::vector<std::uint8_t> make_fixed_jump_table_elf() {
+    auto bytes = make_function_pointer_test_elf();
+    bytes.resize(0x180u, 0u);
+    put32(bytes, 32u, 0x100u); // section table
+    put16(bytes, 48u, 3u); // null, executable code, read-only data
+    put32(bytes, 68u, 0x40u); put32(bytes, 72u, 0x40u);
+    const std::uint32_t code[] = {
+        0x3C080880u, // lui t0, 0x0880
+        0x8D094030u, // lw t1, 0x4030(t0)
+        0x01200008u, // jr t1
+        0x00000000u, // nop
+        0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+        0x24020007u, // target: addiu v0, zero, 7
+        0x03E00008u, // jr ra
+        0x00000000u, // nop
+        0x00000000u,
+        0x08804020u, // actual pointer
+        0x08804031u, // unaligned data address
+        0x08804030u, // aligned data address, not code
+        0xffffffffu, // ordinary data
+    };
+    for (std::size_t j = 0; j < std::size(code); ++j) put32(bytes, 0x80u + j * 4u, code[j]);
+    auto section = [&](std::size_t off, std::uint32_t flags, std::uint32_t address,
+                       std::uint32_t file_off, std::uint32_t size) {
+        put32(bytes, off+4u, 1u); put32(bytes, off+8u, flags);
+        put32(bytes, off+12u, address); put32(bytes, off+16u, file_off);
+        put32(bytes, off+20u, size); put32(bytes, off+32u, 4u);
+    };
+    section(0x128u, 6u, 0x08804000u, 0x80u, 0x30u);
+    section(0x150u, 2u, 0x08804030u, 0xB0u, 0x10u);
+    return bytes;
+}
+
+static void test_fixed_section_jump_table_discovery() {
+    const auto bytes = make_fixed_jump_table_elf();
+    auto analyze = [](const auto &raw) {
+        const auto elf = psprecomp::Elf32Image::from_bytes(raw, "fixed_jump_table.elf");
+        psprecomp::GuestMemory mem;
+        (void)elf.load_and_relocate(mem);
+        return psprecomp::analyze_program(elf, mem, psprecomp::kDefaultPspUserLoadBase);
+    };
+    auto program = analyze(bytes);
+    require(program.seeds.contains(0x08804020u) &&
+        program.seeds.at(0x08804020u) == "fixed_section_code_pointer",
+        "Fixed ELF jump-table target was not discovered");
+    require(program.covered_entry_labels.contains(0x08804020u),
+        "Fixed ELF indirect target was not emitted as a dispatch entry");
+    require(!psprecomp::is_executable_address(program.executable_ranges, 0x08804030u)
+        && !program.covered_labels.contains(0x08804030u),
+        "Read-only data in RX segment was translated as executable code");
+    auto stripped = bytes;
+    put16(stripped, 48u, 0u);
+    auto fallback = analyze(stripped);
+    require(psprecomp::is_executable_address(fallback.executable_ranges, 0x08804030u),
+        "Sectionless ELF lost the segment fallback");
+    auto invalid = bytes;
+    put32(invalid, 0x128u+16u, 0x84u); // inconsistent executable section file map
+    require(psprecomp::is_executable_address(analyze(invalid).executable_ranges, 0x08804030u),
+        "Invalid section metadata did not fall back to segment policy");
+#ifdef PSPRECOMP_CODEGEN_PATH
+    const auto root = std::filesystem::temp_directory_path() / "psprecomp_fixed_table_codegen_test";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    const auto elf_path = root / "table.elf";
+    { std::ofstream out(elf_path, std::ios::binary);
+      out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size())); }
+    const auto gen = root / "gen";
+    const std::string command = shell_quote(std::filesystem::path(PSPRECOMP_CODEGEN_PATH))
+        + " " + shell_quote(elf_path) + " --auto " + shell_quote(gen)
+        + " 0x08804000 0x20000 fixed_table 32";
+    require(std::system(shell_command(command).c_str()) == 0, "Fixed ELF automatic codegen failed");
+    std::string registry;
+    { std::ifstream in(gen / "generated_unit_0000.cpp");
+      registry.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()); }
+    require(registry.find("0x08804020u") != std::string::npos &&
+        registry.find("0x08804030u") == std::string::npos,
+        "Generated registry missed table target or registered data");
+    std::filesystem::remove_all(root);
+#endif
+}
+
 static void test_vfpu_branch_cfg_discovery() {
     const auto bytes = make_vfpu_branch_test_elf();
     auto elf = psprecomp::Elf32Image::from_bytes(bytes, "vfpu_branch_cfg.elf");
@@ -1830,6 +1913,7 @@ int main() {
         test_automatic_cfg_and_codegen();
         test_automatic_cross_unit_tail_chaining();
         test_materialized_function_pointer_discovery();
+        test_fixed_section_jump_table_discovery();
 
         auto relocation_elf = psprecomp::Elf32Image::from_bytes(make_relocation_test_prx(), "synthetic_relocation.prx");
         // PSP resident export-table scanner.  Function NIDs precede variable
