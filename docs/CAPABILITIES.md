@@ -2,6 +2,8 @@
 
 The following is a qualitative implementation map, not a percentage of PSP hardware accuracy. Synthetic tests establish only their covered behavior. Registration of a NID is not a guarantee that all arguments, errors or timing semantics are correct.
 
+## Subsystem coverage
+
 | Subsystem | Implemented / demonstrated subsets | Outstanding |
 |---|---|---|
 | CPU and AOT | Static C++ dispatch, ELF/PRX, branch/delay-slot and register/memory helpers, VFPU/FPU subsets including VCRS/VDET | Opcode, exception, VFPU/FPU precision and relocation breadth; hardware differential evidence |
