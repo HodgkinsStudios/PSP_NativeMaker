@@ -2,9 +2,9 @@
 
 ## Requirements
 
-Initial target: Linux x86-64, C++20 (GCC or Clang), CMake 3.20+, Python 3 and Ninja. Development binaries are built from source for the host's own C/C++ libraries; do not replace a system glibc to run a binary built on another distro. Windows and other architectures are not validated release targets.
+The initial supported build target is Linux x86-64, C++20 (GCC or Clang), CMake 3.20+, Python 3 and Ninja. Development binaries are built from source for the host's own C/C++ libraries; do not replace a system glibc to run a binary built on another distro. Windows and other architectures are not validated release targets.
 
-Install the Ubuntu dependencies shown in the root README. Mesa EGL/OpenGL, X11 and FFmpeg/FFplay are optional for headless use, but install them to exercise the corresponding fixtures. Build with `--parallel 2` on memory-constrained machines. No PSP SDK is required for the synthetic tests.
+Install the Ubuntu dependencies listed in the [project README](../README.md). Mesa EGL/OpenGL, X11 and FFmpeg/FFplay are optional for headless use, but install them to exercise the corresponding fixtures. Build with `--parallel 2` on memory-constrained machines. No PSP SDK is required for the synthetic tests.
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
