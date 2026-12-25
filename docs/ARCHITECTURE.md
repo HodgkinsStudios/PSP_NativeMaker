@@ -2,6 +2,8 @@
 
 PSP_NativeMaker separates static translation, execution ABI and guest services from title-specific integration.
 
+## System layers
+
 | Layer | Source | Responsibility |
 |---|---|---|
 | Analysis | `src/elf32.cpp`, `src/program_analysis.cpp`, `src/decoder.cpp` | ELF/PRX parsing, supported relocation and control-flow analysis, instruction decode |
@@ -10,6 +12,8 @@ PSP_NativeMaker separates static translation, execution ABI and guest services f
 | System runtime | `include/psp_nativemaker/`, `src/nativemaker/` | Modules, kernel objects, virtual clock, scheduler, devices, media, firmware and graphics |
 | Host | `tools/boot_probe.cpp`, `tools/window_probe.cpp`, `host_api.h` | Native session composition, diagnostics, input, presentation and optional audio |
 | Profile tooling | `tools/build_native_title.py`, `tools/run_native_title.py`, `tools/plan_aot_profile.py` | Source-bound manifests, build, isolated execution, controlled optimization |
+
+## Execution model
 
 The generated functions execute compiled C++ with explicit guest registers and memory. Scheduled execution charges logical block boundaries, materializes state at visibility points, and resumes via registered guest PCs. `--logical-span` allows smaller physical source files while retaining logical boundaries; this mode requires scheduled execution. It is not dynamic recompilation. No interpreter/JIT fallback is supplied.
 
