@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo/psp_nativemaker_logo.webp" width="300" alt="PSP_NativeMaker project logo">
+  <img src="assets/logo/psp_nativemaker_logo.webp" width="460" alt="PSP_NativeMaker project logo">
 </p>
 
 <h1 align="center">PSP_NativeMaker</h1>
@@ -14,7 +14,7 @@ PSP_NativeMaker translates supported Allegrex/MIPS instructions into C++ ahead o
 
 > **0.1.0 developer preview.** System coverage, compatibility, host integration and performance are incomplete. This source distribution contains no commercial games, firmware images, generated commercial code, decryption utilities, or title-specific releases. Use only software you have the right to analyze and build.
 
-## What is included
+## Toolkit components
 
 | Component | Preview capability |
 |---|---|
@@ -26,7 +26,7 @@ PSP_NativeMaker translates supported Allegrex/MIPS instructions into C++ ahead o
 | Python tooling | Hash-bound title build/run manifests, replay diagnostics and profile-guided AOT selection |
 | Host adapters | Headless diagnostics and optional Linux X11 keyboard/window/audio integration |
 
-## Quick start — no game required
+## Quick start
 
 Linux x86-64 is the initial target. Install a C++20 compiler, CMake 3.20+, Ninja and Python 3. Optional tests use X11, Xvfb, Mesa and FFmpeg/FFplay.
 
@@ -61,7 +61,7 @@ flowchart LR
 
 Generated code is linked against the matching runtime at build time. Unsupported instructions/imports, loader errors and execution faults require investigation; there is no dynamic translation fallback. The optional logical-partition mode separates generated C++ file size from scheduler-visible boundaries, while explicit compiler optimization ranges permit controlled comparisons. Both are experimental and opt-in.
 
-## Recent runtime development (unreleased)
+## Runtime development — unreleased
 
 The current main-branch development update extends the 0.1.0 preview without changing the AOT architecture or release version:
 
@@ -104,9 +104,9 @@ The inherited framework retains the original PSPRecomp contributors' MIT notice;
 Special thanks to the developers and contributors of both open-source projects used during PSP_NativeMaker's development:
 
 - **[psprecomp](https://github.com/sp00nznet/psprecomp) — sp00nznet and contributors.** The original PSP static recompilation framework is the foundation of this project and a technical reference for the Allegrex recompilation architecture. The inherited copyright and license notice are retained in [LICENSE](LICENSE).
-- **[PPSSPP](https://github.com/hrydgard/PPSSPP) — hrydgard and contributors.** An invaluable technical reference for PSP system behavior, hardware semantics, firmware interfaces, NIDs, data structures, graphics and other runtime compatibility research.
+- **[PPSSPP](https://github.com/hrydgard/PPSSPP) — hrydgard and contributors.** A technical reference for PSP system behavior, hardware semantics, firmware interfaces, NIDs, data structures, graphics and other runtime compatibility research.
 
-Both projects have contributed valuable knowledge to the development of PSP_NativeMaker. See [provenance and licensing](docs/PROVENANCE.md) for the distinction between inherited code, reference use and applicable license obligations. Neither acknowledgment implies upstream endorsement or affiliation.
+Both projects are acknowledged for their contributions to PSP recompilation and system research. See [provenance and licensing](docs/PROVENANCE.md) for the distinction between inherited code, reference use and applicable license obligations. Neither acknowledgment implies upstream endorsement or affiliation.
 
 ### Optional native-only savedata
 
