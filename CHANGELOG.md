@@ -1,5 +1,7 @@
 # Changelog
 
+All entries under Unreleased describe development changes that have not been assigned a new release version.
+
 ## Unreleased — generic runtime compatibility
 
 - Lower Allegrex VFPU VSGN in static AOT, including forced target zero constants with abs/negate, source prefix lane behavior, signed NaN and zero/subnormal result semantics, destination saturation and masking, prefix consumption. Add independent synthetic pair/quad native fixture. Physical PSP exact arithmetic edge cases remain unverified.
