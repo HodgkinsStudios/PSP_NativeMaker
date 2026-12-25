@@ -2,6 +2,8 @@
 
 The 0.1.0 pre-release is an early source-based developer preview. The following goals are open; dates and completeness percentages are intentionally not promised.
 
+## Development priorities
+
 | Priority | Work | Acceptance |
 |---|---|---|
 | P0 | Build portability and startup diagnostics | Clean GCC/Clang Linux CI, synthetic launch on physical hardware, validate periodic progress and startup diagnostics |
